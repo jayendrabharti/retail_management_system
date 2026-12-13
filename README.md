@@ -94,49 +94,51 @@ A comprehensive **multi-tenant SaaS retail management system** built for modern 
 2. **Install dependencies**
 
    ```bash
-   npm install
+   npm.cmd ci
    ```
 
 3. **Environment Setup**
 
-   ```bash
-   cp .env.example .env.local
+   ```powershell
+   if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
    ```
 
-   Configure your environment variables:
+   Open `.env.local` and get the development database and Supabase values from your project partner. If `.env.local` already exists, do not overwrite it; add any missing variables from `.env.example`. Do not commit this file or share the Supabase secret role key.
 
    ```env
    # Database
-   DATABASE_URL="postgresql://..."
-   DIRECT_URL="postgresql://..."
+   DATABASE_URL=
+   DIRECT_URL=
 
    # Supabase
-   NEXT_PUBLIC_SUPABASE_URL="your-supabase-url"
-   NEXT_PUBLIC_SUPABASE_ANON_KEY="your-anon-key"
-   NEXT_PUBLIC_SUPABASE_SECRET_ROLE_KEY="your-secret-key"
+   NEXT_PUBLIC_SUPABASE_URL=
+   NEXT_PUBLIC_SUPABASE_ANON_KEY=
+   SUPABASE_SECRET_ROLE_KEY=
 
-   # Email (for notifications)
-   GMAIL_USER="your-gmail@gmail.com"
-   GMAIL_PASS="your-app-password"
+   # Optional: Gmail SMTP for custom email verification
+   GMAIL_USER=
+   GMAIL_PASS=
    ```
 
 4. **Database Setup**
 
-   ```bash
+   Only use the development database provided by your partner. Confirm with them before running migrations; never run development migrations against production.
+
+   ```powershell
    # Generate Prisma client
-   npx prisma generate
+   npx.cmd prisma generate
 
    # Run database migrations
-   npx prisma migrate dev
+   npx.cmd prisma migrate dev
 
    # Optional: Open Prisma Studio
-   npx prisma studio
+   npx.cmd prisma studio
    ```
 
 5. **Start Development Server**
 
-   ```bash
-   npm run dev
+   ```powershell
+   npm.cmd run dev
    ```
 
    Visit `http://localhost:3000` to access the application.

@@ -2,11 +2,14 @@
 
 import prisma from "@/prisma/client";
 import { Sale, SaleItem, SaleStatus, PaymentMethod } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { lockBusinessStock } from "@/lib/warehouse-access";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
+import { legacyPaymentAmount, legacyPaymentBalances, postCommercialLedger } from "@/lib/commercial-money";
+import { assignLegacyInvoiceNumber } from "@/lib/commercial-order";
 
 // Types
 interface CreateSaleData {
@@ -64,10 +67,7 @@ export const getSalesAction = async (
   filters?: SaleFilters,
 ): Promise<SalesResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Verify user has access to this business
     const supabase = await createSupabaseClient();
@@ -144,7 +144,7 @@ export const getSalesAction = async (
     }
 
     const sales = await prisma.sale.findMany({
-      where: whereClause,
+      where: { ...whereClause, warehouseId: null },
       include: {
         party: {
           select: {
@@ -204,10 +204,7 @@ export const getSalesAction = async (
 // Get sale by ID
 export const getSaleAction = async (id: string): Promise<SaleResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -246,7 +243,7 @@ export const getSaleAction = async (id: string): Promise<SaleResult> => {
 
     const sale = await prisma.sale.findFirst({
       where: {
-        id: id.trim(),
+        warehouseId: null, id: id.trim(),
         businessId,
       },
       include: {
@@ -299,10 +296,7 @@ export const createSaleAction = async (
   data: CreateSaleData,
 ): Promise<SaleResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canPack");
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -361,6 +355,7 @@ export const createSaleAction = async (
 
     // Use database transaction for atomicity and race condition prevention
     const newSale = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       // Verify party exists if provided (within transaction)
       if (data.partyId) {
         const party = await tx.party.findFirst({
@@ -428,6 +423,7 @@ export const createSaleAction = async (
         if (product.trackInventory) {
           const inventory = await tx.inventory.findFirst({
             where: {
+              warehouseId,
               productId: item.productId,
               businessId,
             },
@@ -458,7 +454,7 @@ export const createSaleAction = async (
           (itemSubtotal * (discountRate / 100)).toFixed(2),
         );
         const discountedAmount = itemSubtotal - itemDiscount;
-        const taxRate = item.taxRate || product.taxRate.toNumber();
+        const taxRate = item.taxRate ?? product.taxRate.toNumber();
         const itemTax = Number((discountedAmount * (taxRate / 100)).toFixed(2));
 
         subtotal += itemSubtotal;
@@ -470,12 +466,6 @@ export const createSaleAction = async (
         (subtotal - totalDiscountAmount + totalTaxAmount).toFixed(2),
       );
 
-      // Generate unique invoice number with race condition protection
-      const currentCount = await tx.sale.count({
-        where: { businessId },
-      });
-      const invoiceNumber = `INV-${String(currentCount + 1).padStart(6, "0")}`;
-
       // Create sale
       const sale = await tx.sale.create({
         data: {
@@ -485,7 +475,6 @@ export const createSaleAction = async (
           paymentMethod: data.paymentMethod || PaymentMethod.CASH,
           paymentTermId: data.paymentTermId,
           quotationId: data.quotationId,
-          invoiceNumber,
           subtotal: new Decimal(subtotal),
           taxAmount: new Decimal(totalTaxAmount),
           discountAmount: new Decimal(totalDiscountAmount),
@@ -510,7 +499,7 @@ export const createSaleAction = async (
         const discountedAmount = itemSubtotal - itemDiscount;
         const itemTax =
           discountedAmount *
-          ((item.taxRate || product.taxRate.toNumber()) / 100);
+          ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
         // Create sale item
         await tx.saleItem.create({
@@ -520,7 +509,7 @@ export const createSaleAction = async (
             quantity: item.quantity,
             unitPrice: new Decimal(item.unitPrice),
             totalPrice: new Decimal(itemSubtotal),
-            taxRate: new Decimal(item.taxRate || product.taxRate.toNumber()),
+            taxRate: new Decimal(item.taxRate ?? product.taxRate.toNumber()),
             taxAmount: new Decimal(itemTax),
             discount: new Decimal(item.discount || 0),
           },
@@ -530,10 +519,15 @@ export const createSaleAction = async (
         if (product.trackInventory) {
           const inventory = await tx.inventory.findFirst({
             where: {
+              warehouseId,
               productId: item.productId,
               businessId,
             },
           });
+
+          if (!inventory || (inventory.availableQty < item.quantity && (!product.allowNegative || inventory.reservedQty > 0))) {
+            throw new Error("Insufficient available stock");
+          }
 
           if (inventory) {
             await tx.inventory.update({
@@ -569,7 +563,7 @@ export const createSaleAction = async (
         });
       }
 
-      return sale;
+      return assignLegacyInvoiceNumber(tx, sale);
     });
 
     revalidatePath("/sales");
@@ -588,10 +582,7 @@ export const updateSaleAction = async (
   data: UpdateSaleData,
 ): Promise<SaleResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canPack");
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -634,10 +625,11 @@ export const updateSaleAction = async (
 
     // Use transaction for atomic operations
     const sale = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       // Verify sale exists within transaction
       const existingSale = await tx.sale.findFirst({
         where: {
-          id: data.id,
+          warehouseId: null, id: data.id,
           businessId,
         },
         include: {
@@ -740,7 +732,7 @@ export const updateSaleAction = async (
             (itemSubtotal * (discountRate / 100)).toFixed(2),
           );
           const discountedAmount = itemSubtotal - itemDiscount;
-          const taxRate = item.taxRate || product.taxRate.toNumber();
+          const taxRate = item.taxRate ?? product.taxRate.toNumber();
           const itemTax = Number(
             (discountedAmount * (taxRate / 100)).toFixed(2),
           );
@@ -768,7 +760,7 @@ export const updateSaleAction = async (
 
       // Update sale
       const updatedSale = await tx.sale.update({
-        where: { id: data.id },
+        where: { warehouseId: null, id: data.id },
         data: updateData,
       });
 
@@ -788,6 +780,7 @@ export const updateSaleAction = async (
           if (product?.trackInventory) {
             const inventory = await tx.inventory.findFirst({
               where: {
+                warehouseId,
                 productId: existingItem.productId,
                 businessId,
               },
@@ -831,6 +824,7 @@ export const updateSaleAction = async (
           if (product.trackInventory) {
             const inventory = await tx.inventory.findFirst({
               where: {
+                warehouseId,
                 productId: item.productId,
                 businessId,
               },
@@ -857,7 +851,7 @@ export const updateSaleAction = async (
           const discountedAmount = itemSubtotal - itemDiscount;
           const itemTax =
             discountedAmount *
-            ((item.taxRate || product.taxRate.toNumber()) / 100);
+            ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
           // Create sale item
           await tx.saleItem.create({
@@ -867,7 +861,7 @@ export const updateSaleAction = async (
               quantity: item.quantity,
               unitPrice: new Decimal(item.unitPrice),
               totalPrice: new Decimal(itemSubtotal),
-              taxRate: new Decimal(item.taxRate || product.taxRate.toNumber()),
+              taxRate: new Decimal(item.taxRate ?? product.taxRate.toNumber()),
               taxAmount: new Decimal(itemTax),
               discount: new Decimal(item.discount || 0),
             },
@@ -877,10 +871,15 @@ export const updateSaleAction = async (
           if (product.trackInventory) {
             const inventory = await tx.inventory.findFirst({
               where: {
+                warehouseId,
                 productId: item.productId,
                 businessId,
               },
             });
+
+            if (!inventory || (inventory.availableQty < item.quantity && (!product.allowNegative || inventory.reservedQty > 0))) {
+              throw new Error("Insufficient available stock");
+            }
 
             if (inventory) {
               await tx.inventory.update({
@@ -926,10 +925,7 @@ export const updateSaleAction = async (
 // Cancel sale
 export const cancelSaleAction = async (id: string): Promise<SaleResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canPack");
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -967,9 +963,10 @@ export const cancelSaleAction = async (id: string): Promise<SaleResult> => {
     }
 
     const sale = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       const existingSale = await tx.sale.findFirst({
         where: {
-          id: id.trim(),
+          warehouseId: null, id: id.trim(),
           businessId,
         },
         include: {
@@ -998,7 +995,7 @@ export const cancelSaleAction = async (id: string): Promise<SaleResult> => {
 
       // Update sale status
       const cancelledSale = await tx.sale.update({
-        where: { id: id.trim() },
+        where: { warehouseId: null, id: id.trim() },
         data: {
           status: SaleStatus.CANCELLED,
           updatedAt: new Date(),
@@ -1014,6 +1011,7 @@ export const cancelSaleAction = async (id: string): Promise<SaleResult> => {
         if (product?.trackInventory) {
           const inventory = await tx.inventory.findFirst({
             where: {
+              warehouseId,
               productId: item.productId,
               businessId,
             },
@@ -1067,131 +1065,29 @@ export const recordSalePaymentAction = async (
   notes?: string,
 ): Promise<SaleResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
-
-    // Authentication and authorization
-    const supabase = await createSupabaseClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user?.id) throw new Error("User not authenticated");
-
-    const dbUser = await prisma.user.findUnique({
-      where: { userId: user.id },
-    });
-
-    if (!dbUser) {
-      throw new Error("User not found in database");
-    }
-
-    // Verify business access
-    const businessAccess = await prisma.business.findFirst({
-      where: {
-        id: businessId,
-        OR: [
-          { ownerId: dbUser.id },
-          { users: { some: { userId: dbUser.id, isActive: true } } },
-        ],
-      },
-    });
-
-    if (!businessAccess) {
-      throw new Error("Access denied to business");
-    }
-
-    // Input validation
-    if (!saleId || typeof saleId !== "string" || saleId.trim().length === 0) {
-      throw new Error("Invalid sale ID");
-    }
-
-    if (!amount || typeof amount !== "number" || amount <= 0) {
-      throw new Error("Payment amount must be greater than 0");
-    }
-
-    if (amount > 999999999) {
-      throw new Error("Payment amount is too large");
-    }
-
-    if (
-      !paymentMethod ||
-      !Object.values(PaymentMethod).includes(paymentMethod)
-    ) {
-      throw new Error("Invalid payment method");
-    }
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required to record payments");
+    if (typeof saleId !== "string" || !saleId.trim()) throw new Error("Invalid sale ID");
+    const payment = legacyPaymentAmount(amount, paymentMethod);
 
     const updatedSale = await prisma.$transaction(async (tx) => {
-      const sale = await tx.sale.findFirst({
-        where: {
-          id: saleId.trim(),
-          businessId,
-        },
-      });
+      await lockBusinessStock(tx, businessId);
+      const where = { id: saleId.trim(), businessId, warehouseId: null };
+      const sale = await tx.sale.findFirst({ where });
+      if (!sale) throw new Error("Sale not found");
+      if (sale.status === SaleStatus.CANCELLED) throw new Error("Cannot record payment for cancelled sale");
 
-      if (!sale) {
-        throw new Error("Sale not found");
-      }
-
-      if (sale.status === SaleStatus.CANCELLED) {
-        throw new Error("Cannot record payment for cancelled sale");
-      }
-
-      const currentBalance = sale.balanceAmount.toNumber();
-
-      if (amount > currentBalance) {
-        throw new Error(
-          `Payment amount (${amount}) cannot exceed balance amount (${currentBalance})`,
-        );
-      }
-
-      const newPaidAmount = sale.paidAmount.toNumber() + amount;
-      const newBalanceAmount = sale.totalAmount.toNumber() - newPaidAmount;
-
-      // Update sale payment amounts
+      const balances = legacyPaymentBalances(sale, payment);
       const updated = await tx.sale.update({
-        where: { id: saleId.trim() },
+        where,
         data: {
-          paidAmount: new Decimal(newPaidAmount),
-          balanceAmount: new Decimal(newBalanceAmount),
-          status: newBalanceAmount <= 0.01 ? SaleStatus.COMPLETED : sale.status, // Use small tolerance for floating point
-          updatedAt: new Date(),
+          ...balances,
+          status: balances.balanceAmount.isZero() ? SaleStatus.COMPLETED : sale.status,
         },
       });
-
-      // Create transaction record for accounting
-      const cashAccount = await tx.account.findFirst({
-        where: {
-          businessId,
-          accountType: "CASH",
-        },
-      });
-
-      const receivablesAccount = await tx.account.findFirst({
-        where: {
-          businessId,
-          accountType: "ACCOUNTS_RECEIVABLE",
-        },
-      });
-
-      if (cashAccount && receivablesAccount) {
-        await tx.transaction.create({
-          data: {
-            businessId,
-            description: `Payment received for sale ${sale.invoiceNumber}`,
-            amount: new Decimal(amount),
-            type: "RECEIPT",
-            debitAccountId: cashAccount.id,
-            creditAccountId: receivablesAccount.id,
-            saleId: saleId.trim(),
-            partyId: sale.partyId,
-            reference: `SAL-${sale.invoiceNumber}`,
-            notes: notes?.trim() || null,
-          },
-        });
-      }
-
+      await postCommercialLedger(tx, { businessId, saleId: sale.id, partyId: sale.partyId },
+        payment, "cash", "receivable", "RECEIPT", `SAL-${sale.invoiceNumber}`,
+        `Payment received for sale ${sale.invoiceNumber}`, notes?.trim() || null);
       return updated;
     });
 
@@ -1208,10 +1104,7 @@ export const recordSalePaymentAction = async (
 // Get sales statistics
 export const getSalesStatsAction = async (dateFrom?: Date, dateTo?: Date) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -1268,13 +1161,13 @@ export const getSalesStatsAction = async (dateFrom?: Date, dateTo?: Date) => {
       await Promise.all([
         prisma.sale.count({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: SaleStatus.CANCELLED },
           },
         }),
         prisma.sale.aggregate({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: SaleStatus.CANCELLED },
           },
           _sum: {
@@ -1283,7 +1176,7 @@ export const getSalesStatsAction = async (dateFrom?: Date, dateTo?: Date) => {
         }),
         prisma.sale.aggregate({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: SaleStatus.CANCELLED },
           },
           _sum: {
@@ -1292,7 +1185,7 @@ export const getSalesStatsAction = async (dateFrom?: Date, dateTo?: Date) => {
         }),
         prisma.sale.aggregate({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: SaleStatus.CANCELLED },
             balanceAmount: { gt: 0 },
           },

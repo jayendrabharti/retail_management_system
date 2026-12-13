@@ -1,186 +1,80 @@
-import {
-  sendNewEmailVerificationOTPAction,
-  verifyNewEmailAction,
-} from "@/actions/auth";
-import { User } from "@supabase/supabase-js";
+import { useState, useTransition, type FormEvent } from "react";
+import type { User } from "@supabase/supabase-js";
+import { CheckCheckIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
 import { toast } from "sonner";
+import { requestProfileEmailChangeAction } from "@/actions/auth";
+import { useSession } from "@/providers/SessionProvider";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
 import {
-  CheckCheckIcon,
-  LoaderCircleIcon,
-  PencilIcon,
-  SaveIcon,
-  XIcon,
-} from "lucide-react";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+} from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
-import { useState, useTransition } from "react";
-import { createSupabaseClient } from "@/supabase/client";
-import { InputOTP, InputOTPGroup, InputOTPSlot } from "./ui/input-otp";
-import { getErrorMessage } from "@/utils/utils";
-import { Badge } from "./ui/badge";
 
 export default function UserEmail({ user }: { user: User }) {
-  const [newEmail, setNewEmail] = useState<string>(user.email ?? "");
-  const [open, setOpen] = useState<boolean>(false);
-  const [otp, setOtp] = useState<string>("");
-  const [otpSent, setOtpSent] = useState<boolean>(false);
-  const [updating, startUpdating] = useTransition();
-  const [verifying, startVerifying] = useTransition();
-  const supabase = createSupabaseClient();
+  const { refreshSession } = useSession();
+  const [email, setEmail] = useState("");
+  const [requestedEmail, setRequestedEmail] = useState<string>();
+  const [open, setOpen] = useState(false);
+  const [working, startTransition] = useTransition();
+  const pendingEmail = user.new_email || (requestedEmail !== user.email ? requestedEmail : undefined);
 
-  const updateEmail = async () => {
-    startUpdating(async () => {
-      if (newEmail == user?.email) {
-        toast.error("New email must be different !!", {
-          style: { background: "#ef4444", color: "#fff" },
-        });
+  function requestChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    startTransition(async () => {
+      const result = await requestProfileEmailChangeAction(email);
+      if (result.errorMessage) {
+        toast.error(result.errorMessage);
         return;
       }
-      const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail);
-      if (validEmail) {
-        // send opt
-        const { errorMessage } = await sendNewEmailVerificationOTPAction({
-          email: newEmail,
-        });
-        if (errorMessage) {
-          toast.error(getErrorMessage(errorMessage), {
-            style: { background: "#ef4444", color: "#fff" },
-          });
-        } else {
-          toast.success(`OTP sent to ${newEmail}`);
-          setOtpSent(true);
-        }
-      } else {
-        toast.error("Enter a valid email address !!", {
-          style: { background: "#ef4444", color: "#fff" },
-        });
-      }
+      setRequestedEmail(email.trim().toLowerCase());
+      toast.success("Confirmation requested. Check your inbox.");
+      await refreshSession();
     });
-  };
-
-  const verify = async () => {
-    console.log(otp);
-    startVerifying(async () => {
-      const { errorMessage } = await verifyNewEmailAction({
-        email: newEmail,
-        otp: otp,
-      });
-      if (errorMessage) {
-        toast.error(errorMessage, {
-          style: { background: "#ef4444", color: "#fff" },
-        });
-      } else {
-        toast.success("Successfully changed email !!");
-        setOtp("");
-        setOpen(false);
-      }
-      await supabase.auth.refreshSession();
-    });
-  };
+  }
 
   return (
-    <div className="flex items-center gap-2">
-      <span>{user?.email || "N/A"}</span>
-      {user?.user_metadata.email_verified ? (
-        <Badge className="bg-green-600 ml-2">
-          <CheckCheckIcon />
-          Verified
-        </Badge>
+    <div className="flex flex-wrap items-center gap-2">
+      <span>{user.email || "N/A"}</span>
+      {user.email && user.email_confirmed_at ? (
+        <Badge className="ml-2 bg-green-600"><CheckCheckIcon /> Verified</Badge>
       ) : (
-        <Badge variant={"destructive"} className="ml-2">
-          <XIcon />
-          Unverified
-        </Badge>
+        <Badge variant="outline">Unverified</Badge>
       )}
-      <Dialog open={open} onOpenChange={(open) => setOpen(open)}>
+      {pendingEmail && <Badge variant="outline">Change pending</Badge>}
+      <Dialog open={open} onOpenChange={setOpen}>
         <DialogTrigger asChild>
-          <Button variant={"outline"} size={"icon"} className="ml-auto">
+          <Button variant="outline" size="icon" className="ml-auto" aria-label="Change email">
             <PencilIcon />
           </Button>
-          {/* <Button variant="outline">Edit Profile</Button> */}
         </DialogTrigger>
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
-            <DialogTitle>Edit profile</DialogTitle>
+            <DialogTitle>Change email address</DialogTitle>
             <DialogDescription>
-              Make changes to your profile here. Click save when you're done.
+              Open the confirmation link in your new inbox. If your current inbox receives a link, open that link too.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 py-4">
-            <div className="flex flex-row justify-between items-center gap-4">
-              <Label htmlFor="email">Email Address</Label>
-              <Input
-                id="email"
-                disabled={otpSent}
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-              />
+          <form onSubmit={requestChange} className="grid gap-4">
+            {pendingEmail && <p className="text-sm">Waiting for confirmation for {pendingEmail}.</p>}
+            <div className="grid gap-2">
+              <Label htmlFor="new-profile-email">New email address</Label>
+              <Input id="new-profile-email" type="email" autoComplete="email" maxLength={254}
+                value={email} onChange={(event) => setEmail(event.target.value)} required />
             </div>
-            {/* {otpSent && ( */}
-            <div className="flex flex-row justify-between items-center gap-4">
-              <Label>OTP</Label>
-              <InputOTP
-                disabled={!otpSent}
-                value={otp}
-                onChange={(otp) => setOtp(otp)}
-                maxLength={6}
-                pattern={REGEXP_ONLY_DIGITS_AND_CHARS}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    verify();
-                  }
-                }}
-              >
-                <InputOTPGroup>
-                  <InputOTPSlot index={0} />
-                  <InputOTPSlot index={1} />
-                  <InputOTPSlot index={2} />
-                  <InputOTPSlot index={3} />
-                  <InputOTPSlot index={4} />
-                  <InputOTPSlot index={5} />
-                </InputOTPGroup>
-              </InputOTP>
-            </div>
-            {/* )} */}
-          </div>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button disabled={updating} variant={"destructive"}>
-                Cancel
+            <DialogFooter>
+              {pendingEmail && (
+                <Button type="button" variant="outline" disabled={working} onClick={() => startTransition(refreshSession)}>
+                  Refresh status
+                </Button>
+              )}
+              <Button type="submit" disabled={working}>
+                {working && <LoaderCircleIcon className="animate-spin" />}
+                Send confirmation
               </Button>
-            </DialogClose>
-            {otpSent ? (
-              <Button disabled={updating || verifying} onClick={verify}>
-                {verifying ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : (
-                  <CheckCheckIcon />
-                )}
-                {updating ? "Verifying Email..." : "Verify Email"}
-              </Button>
-            ) : (
-              <Button disabled={updating || verifying} onClick={updateEmail}>
-                {updating ? (
-                  <LoaderCircleIcon className="animate-spin" />
-                ) : (
-                  <SaveIcon />
-                )}
-                {updating ? "Saving Email..." : "Save Email"}
-              </Button>
-            )}
-          </DialogFooter>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

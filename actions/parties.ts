@@ -2,11 +2,15 @@
 
 import prisma from "@/prisma/client";
 import { Party, PartyType } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { currentWarehouseActor, requireBusinessLedger } from "@/lib/current-warehouse-access";
+import { lockBusinessStock } from "@/lib/warehouse-access";
+import { saveInitialTags } from "@/lib/reporting-tag-store";
+import { tagSelection } from "@/lib/reporting-tags";
+import { portalEmail, revokePartyPortalAccess } from "@/lib/customer-portal/access";
 
 // Types
 interface CreatePartyData {
@@ -21,6 +25,8 @@ interface CreatePartyData {
   paymentTermId?: string;
   notes?: string;
   addresses?: CreateAddressData[];
+  customerTagValueIds?: string[];
+  vendorTagValueIds?: string[];
 }
 
 interface UpdatePartyData {
@@ -73,10 +79,7 @@ export const getPartiesAction = async (
   filters?: PartyFilters,
 ): Promise<PartiesResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const whereClause: any = {
       businessId,
@@ -135,10 +138,7 @@ export const getPartiesAction = async (
 // Get party by ID
 export const getPartyAction = async (id: string): Promise<PartyResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const party = await prisma.party.findFirst({
       where: {
@@ -202,9 +202,12 @@ export const createPartyAction = async (
   data: CreatePartyData,
 ): Promise<PartyResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
+    const actor = await requireBusinessLedger();
+    const { businessId } = actor;
+    const customerTags = tagSelection.optional().parse(data.customerTagValueIds);
+    const vendorTags = tagSelection.optional().parse(data.vendorTagValueIds);
+    if ((data.type === "SUPPLIER" && customerTags?.length) || (data.type === "CUSTOMER" && vendorTags?.length)) {
+      throw new Error("Choose reporting tags for the selected party role");
     }
 
     // Check if party name already exists
@@ -236,6 +239,7 @@ export const createPartyAction = async (
     }
 
     const party = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       // Create party
       const newParty = await tx.party.create({
         data: {
@@ -255,6 +259,9 @@ export const createPartyAction = async (
           paymentTerm: true,
         },
       });
+
+      if (data.type !== "SUPPLIER") await saveInitialTags(tx, actor, "CUSTOMER", newParty.id, customerTags, newParty.id);
+      if (data.type !== "CUSTOMER") await saveInitialTags(tx, actor, "VENDOR", newParty.id, vendorTags, newParty.id);
 
       // Create addresses if provided
       if (data.addresses && data.addresses.length > 0) {
@@ -291,10 +298,7 @@ export const updatePartyAction = async (
   data: UpdatePartyData,
 ): Promise<PartyResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Verify party exists
     const existingParty = await prisma.party.findFirst({
@@ -342,46 +346,46 @@ export const updatePartyAction = async (
       }
     }
 
-    const party = await prisma.party.update({
-      where: {
-        id: data.id,
-      },
-      data: {
-        ...(data.name !== undefined && { name: data.name }),
-        ...(data.type !== undefined && { type: data.type }),
-        ...(data.companyName !== undefined && {
-          companyName: data.companyName,
-        }),
-        ...(data.email !== undefined && { email: data.email }),
-        ...(data.phone !== undefined && { phone: data.phone }),
-        ...(data.mobile !== undefined && { mobile: data.mobile }),
-        ...(data.gstNumber !== undefined && { gstNumber: data.gstNumber }),
-        ...(data.creditLimit !== undefined && {
-          creditLimit: data.creditLimit ? new Decimal(data.creditLimit) : null,
-        }),
-        ...(data.paymentTermId !== undefined && {
-          paymentTermId: data.paymentTermId,
-        }),
-        ...(data.balance !== undefined && {
-          balance: new Decimal(data.balance),
-        }),
-        ...(data.loyaltyPoints !== undefined && {
-          loyaltyPoints: data.loyaltyPoints,
-        }),
-        ...(data.isActive !== undefined && { isActive: data.isActive }),
-        ...(data.notes !== undefined && { notes: data.notes }),
-        updatedAt: new Date(),
-      },
-      include: {
-        addresses: {
-          where: { isDeleted: false },
-        },
-        paymentTerm: true,
-      },
+    const changes = {
+      ...(data.name !== undefined && { name: data.name }),
+      ...(data.type !== undefined && { type: data.type }),
+      ...(data.companyName !== undefined && { companyName: data.companyName }),
+      ...(data.email !== undefined && { email: data.email }),
+      ...(data.phone !== undefined && { phone: data.phone }),
+      ...(data.mobile !== undefined && { mobile: data.mobile }),
+      ...(data.gstNumber !== undefined && { gstNumber: data.gstNumber }),
+      ...(data.creditLimit !== undefined && {
+        creditLimit: data.creditLimit ? new Decimal(data.creditLimit) : null,
+      }),
+      ...(data.paymentTermId !== undefined && { paymentTermId: data.paymentTermId }),
+      ...(data.balance !== undefined && { balance: new Decimal(data.balance) }),
+      ...(data.loyaltyPoints !== undefined && { loyaltyPoints: data.loyaltyPoints }),
+      ...(data.isActive !== undefined && { isActive: data.isActive }),
+      ...(data.notes !== undefined && { notes: data.notes }),
+      updatedAt: new Date(),
+    };
+    const party = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const actor = await currentWarehouseActor(tx);
+      if (!actor.isAdmin || actor.businessId !== businessId) throw new Error("Business administration is required.");
+      const scope = { id: data.id, businessId };
+      const before = await tx.party.findFirstOrThrow({
+        where: scope, select: { email: true, type: true, isActive: true },
+      });
+      const after = await tx.party.update({
+        where: scope, data: changes,
+        include: { addresses: { where: { isDeleted: false } }, paymentTerm: true },
+      });
+      if (portalEmail(before.email ?? "") !== portalEmail(after.email ?? "") ||
+          (before.isActive && !after.isActive) || (before.type !== "SUPPLIER" && after.type === "SUPPLIER")) {
+        await revokePartyPortalAccess(tx, businessId, data.id);
+      }
+      return after;
     });
 
     revalidatePath("/parties");
     revalidatePath("/dashboard");
+    revalidatePath("/settings/customer-portal");
 
     return { data: party, errorMessage: null };
   } catch (error) {
@@ -393,10 +397,7 @@ export const updatePartyAction = async (
 // Delete party (soft delete)
 export const deletePartyAction = async (id: string): Promise<PartyResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Check if party has transactions
     const transactionCount = await prisma.transaction.count({
@@ -456,10 +457,7 @@ export const getSuppliersAction = async (
 // Get parties with outstanding balances
 export const getPartiesWithBalanceAction = async (): Promise<PartiesResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const parties = await prisma.party.findMany({
       where: {
@@ -497,10 +495,7 @@ export const updatePartyBalanceAction = async (
   isIncrease: boolean = true,
 ): Promise<PartyResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const party = await prisma.party.findFirst({
       where: {
@@ -545,10 +540,7 @@ export const updatePartyBalanceAction = async (
 // Get party statistics
 export const getPartyStatsAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const [
       totalCustomers,

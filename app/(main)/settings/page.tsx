@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCurrentBusiness } from "@/providers/BusinessProvider";
 import { updateBusinessAction } from "@/actions/businesses";
 import { getErrorMessage } from "@/utils/utils";
@@ -46,6 +47,7 @@ import { uploadImage } from "@/supabase/storage";
 import { convertBlobUrlToFile } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import Image from "next/image";
+import type { Business } from "@prisma/client";
 
 const formSchema = z.object({
   name: z.string().min(1, "Business name is required"),
@@ -81,7 +83,7 @@ const fiscalYears = [
 ];
 
 export default function SettingsPage() {
-  const [business, setBusiness] = useState<any>(null);
+  const [business, setBusiness] = useState<Business | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -208,14 +210,14 @@ export default function SettingsPage() {
         logoImage: values.logoImage || undefined,
       };
 
-      const { errorMessage } = await updateBusinessAction(updateData);
+      const { data: savedBusiness, errorMessage } = await updateBusinessAction(updateData);
 
-      if (errorMessage) {
+      if (errorMessage || !savedBusiness) {
         toast.error("Failed to update business settings", {
-          description: errorMessage,
+          description: errorMessage ?? "The updated business could not be loaded.",
         });
       } else {
-        setBusiness({ ...business, ...values });
+        setBusiness(savedBusiness);
         toast.success("Business settings updated successfully!");
       }
     } catch (error) {
@@ -248,6 +250,15 @@ export default function SettingsPage() {
       <RevealHero className="mb-8 text-3xl font-bold">
         Business Settings
       </RevealHero>
+      <div className="mb-4 flex w-full flex-wrap justify-end gap-2">
+        <Button asChild variant="outline"><Link href="/settings/connections">Connections</Link></Button>
+        <Button asChild variant="outline"><Link href="/settings/webhooks">Webhooks</Link></Button>
+        <Button asChild variant="outline"><Link href="/settings/automations">Automations</Link></Button>
+        <Button asChild variant="outline"><Link href="/settings/formulas">Finance formulas</Link></Button>
+        <Button asChild variant="outline"><Link href="/settings/edi">EDI exchanges</Link></Button>
+        <Button asChild variant="outline"><a href="/settings/customer-portal">Customer portal</a></Button>
+        <Button asChild variant="outline"><Link href="/settings/external-tabs">External tabs</Link></Button>
+      </div>
 
       <div className="grid w-full grid-cols-1 gap-6 lg:grid-cols-3">
         {/* Logo Upload Section */}

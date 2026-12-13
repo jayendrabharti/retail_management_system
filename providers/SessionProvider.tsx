@@ -5,9 +5,11 @@ import {
   useEffect,
   useState,
   useCallback,
+  useRef,
 } from "react";
 import { createSupabaseClient } from "@/supabase/client";
 import { Session, User } from "@supabase/supabase-js";
+import { notifyWarehouseContextChange } from "@/lib/warehouse-browser-state";
 
 /**
  * Session Provider - Manages user authentication state across the application
@@ -38,6 +40,7 @@ export function SessionProvider({
 }>) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const previousIdentity = useRef<string | null | undefined>(undefined);
   const supabase = createSupabaseClient();
 
   const refreshSession = useCallback(async () => {
@@ -55,7 +58,12 @@ export function SessionProvider({
     refreshSession();
 
     const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
+      (event, session) => {
+        const identity = session?.user.id ?? null;
+        if (event === "SIGNED_OUT" || (previousIdentity.current !== undefined && previousIdentity.current !== identity)) {
+          notifyWarehouseContextChange();
+        }
+        previousIdentity.current = identity;
         setSession(session);
         setUser(session?.user ?? null);
       },

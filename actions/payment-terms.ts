@@ -1,4 +1,4 @@
-"use server";
+import "server-only";
 
 import prisma from "@/prisma/client";
 import { PaymentTerm } from "@prisma/client";
@@ -150,11 +150,11 @@ export const deletePaymentTermAction = async (
     });
 
     const purchasesUsingTerm = await prisma.purchase.count({
-      where: { paymentTermId: id },
+      where: { warehouseId: null, paymentTermId: id },
     });
 
     const salesUsingTerm = await prisma.sale.count({
-      where: { paymentTermId: id },
+      where: { warehouseId: null, paymentTermId: id },
     });
 
     if (partiesUsingTerm > 0 || purchasesUsingTerm > 0 || salesUsingTerm > 0) {

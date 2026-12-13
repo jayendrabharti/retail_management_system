@@ -1,8 +1,8 @@
 "use server";
 
 import prisma from "@/prisma/client";
-import { Address, AddressType } from "@prisma/client";
-import { getCurrentBusinessId } from "./businesses";
+import { Address, AddressType, Prisma } from "@prisma/client";
+import { requireBusinessLedger } from "@/lib/current-warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
 
@@ -45,6 +45,14 @@ interface AddressesResult {
   errorMessage: string | null;
 }
 
+function addressScope(businessId: string): Prisma.AddressWhereInput {
+  return { OR: [
+    { businessId, partyId: null, staffId: null },
+    { party: { businessId }, businessId: null, staffId: null },
+    { staff: { businessUser: { businessId } }, businessId: null, partyId: null },
+  ] };
+}
+
 // Get addresses with filters
 export const getAddressesAction = async (
   entityType?: "staff" | "party" | "business",
@@ -52,7 +60,10 @@ export const getAddressesAction = async (
   addressType?: AddressType,
 ): Promise<AddressesResult> => {
   try {
-    const whereClause: any = {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
+    const whereClause: Prisma.AddressWhereInput = {
+      ...scope,
       isDeleted: false,
     };
 
@@ -106,7 +117,17 @@ export const createAddressAction = async (
   addressData: CreateAddressData,
 ): Promise<AddressResult> => {
   try {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
+    const { staffId, partyId, businessId, line1, line2, city, state, zipCode, country, addressType, isDefault } = addressData;
+    if ([staffId, partyId, businessId].filter(Boolean).length !== 1) throw new Error("Select one address owner");
+    if (![line1, city, state, zipCode].every((value) => typeof value === "string" && value.trim())) {
+      throw new Error("Enter a street address, city, state and postal code");
+    }
     const result = await prisma.$transaction(async (tx) => {
+      if (businessId && businessId !== activeBusinessId) throw new Error("Business not found");
+      if (partyId && !await tx.party.findFirst({ where: { id: partyId, businessId: activeBusinessId } })) throw new Error("Party not found");
+      if (staffId && !await tx.staff.findFirst({ where: { id: staffId, businessUser: { businessId: activeBusinessId } } })) throw new Error("Staff not found");
       // If this is set as default, unset other default addresses for the same entity
       if (addressData.isDefault) {
         const updateData: any = { isDefault: false };
@@ -122,7 +143,7 @@ export const createAddressAction = async (
 
         if (Object.keys(whereClause).length > 0) {
           await tx.address.updateMany({
-            where: whereClause,
+            where: { ...whereClause, AND: [scope] },
             data: updateData,
           });
         }
@@ -131,8 +152,8 @@ export const createAddressAction = async (
       // Create the new address
       const address = await tx.address.create({
         data: {
-          ...addressData,
-          country: addressData.country || "India",
+          staffId, partyId, businessId, line1, line2, city, state, zipCode, addressType, isDefault,
+          country: country || "India",
         },
         include: {
           staff: {
@@ -177,12 +198,15 @@ export const updateAddressAction = async (
   addressData: UpdateAddressData,
 ): Promise<AddressResult> => {
   try {
-    const { id, ...updateData } = addressData;
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
+    const { id, line1, line2, city, state, zipCode, country, addressType, isDefault, isDeleted } = addressData;
+    const updateData = { line1, line2, city, state, zipCode, country, addressType, isDefault, isDeleted };
 
     const result = await prisma.$transaction(async (tx) => {
       // Get current address to know which entity it belongs to
       const currentAddress = await tx.address.findUnique({
-        where: { id },
+        where: { id, AND: [scope] },
         select: {
           staffId: true,
           partyId: true,
@@ -210,6 +234,7 @@ export const updateAddressAction = async (
           await tx.address.updateMany({
             where: {
               ...whereClause,
+              AND: [scope],
               id: { not: id },
             },
             data: { isDefault: false },
@@ -219,7 +244,7 @@ export const updateAddressAction = async (
 
       // Update the address
       const address = await tx.address.update({
-        where: { id },
+        where: { id, AND: [scope] },
         data: updateData,
         include: {
           staff: {
@@ -264,8 +289,10 @@ export const getAddressByIdAction = async (
   id: string,
 ): Promise<AddressResult> => {
   try {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
     const address = await prisma.address.findUnique({
-      where: { id },
+      where: { id, AND: [scope] },
       include: {
         staff: {
           select: {
@@ -305,8 +332,10 @@ export const deleteAddressAction = async (
   id: string,
 ): Promise<AddressResult> => {
   try {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
     const address = await prisma.address.update({
-      where: { id },
+      where: { id, AND: [scope] },
       data: { isDeleted: true },
       include: {
         staff: {
@@ -348,9 +377,12 @@ export const getStaffAddressesAction = async (
   staffId: string,
 ): Promise<AddressesResult> => {
   try {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
     const addresses = await prisma.address.findMany({
       where: {
         staffId,
+        ...scope,
         isDeleted: false,
       },
       orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
@@ -373,9 +405,12 @@ export const getPartyAddressesAction = async (
   partyId: string,
 ): Promise<AddressesResult> => {
   try {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
     const addresses = await prisma.address.findMany({
       where: {
         partyId,
+        ...scope,
         isDeleted: false,
       },
       orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
@@ -398,14 +433,14 @@ export const getBusinessAddressesAction = async (
   businessId?: string,
 ): Promise<AddressesResult> => {
   try {
-    const targetBusinessId = businessId || (await getCurrentBusinessId());
-    if (!targetBusinessId) {
-      throw new Error("No business ID provided");
-    }
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
+    if (businessId && businessId !== activeBusinessId) throw new Error("Business not found");
 
     const addresses = await prisma.address.findMany({
       where: {
-        businessId: targetBusinessId,
+        businessId: activeBusinessId,
+        ...scope,
         isDeleted: false,
       },
       orderBy: [{ isDefault: "desc" }, { createdAt: "desc" }],
@@ -428,10 +463,12 @@ export const setDefaultAddressAction = async (
   id: string,
 ): Promise<AddressResult> => {
   try {
+    const { businessId: activeBusinessId } = await requireBusinessLedger();
+    const scope = addressScope(activeBusinessId);
     const result = await prisma.$transaction(async (tx) => {
       // Get the address to know which entity it belongs to
       const address = await tx.address.findUnique({
-        where: { id },
+        where: { id, AND: [scope] },
         select: {
           staffId: true,
           partyId: true,
@@ -451,14 +488,14 @@ export const setDefaultAddressAction = async (
 
       if (Object.keys(whereClause).length > 0) {
         await tx.address.updateMany({
-          where: whereClause,
+          where: { ...whereClause, AND: [scope] },
           data: { isDefault: false },
         });
       }
 
       // Set this address as default
       const updatedAddress = await tx.address.update({
-        where: { id },
+        where: { id, AND: [scope] },
         data: { isDefault: true },
         include: {
           staff: {

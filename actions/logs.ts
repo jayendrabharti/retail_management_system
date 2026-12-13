@@ -1,4 +1,4 @@
-"use server";
+import "server-only";
 
 import prisma from "@/prisma/client";
 import { AuditLog, BusinessLog } from "@prisma/client";

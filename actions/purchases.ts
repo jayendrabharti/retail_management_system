@@ -7,11 +7,13 @@ import {
   PurchaseStatus,
   PaymentMethod,
 } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { lockBusinessStock } from "@/lib/warehouse-access";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
+import { legacyPaymentAmount, legacyPaymentBalances, postCommercialLedger } from "@/lib/commercial-money";
 
 // Types
 interface CreatePurchaseData {
@@ -70,10 +72,7 @@ export const getPurchasesAction = async (
   filters?: PurchaseFilters,
 ): Promise<PurchasesResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const whereClause: any = {
       businessId,
@@ -111,7 +110,7 @@ export const getPurchasesAction = async (
     }
 
     const purchases = await prisma.purchase.findMany({
-      where: whereClause,
+      where: { ...whereClause, warehouseId: null },
       include: {
         party: true,
         paymentTerm: true,
@@ -146,14 +145,11 @@ export const getPurchaseAction = async (
   id: string,
 ): Promise<PurchaseResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const purchase = await prisma.purchase.findFirst({
       where: {
-        id,
+        warehouseId: null, id,
         businessId,
       },
       include: {
@@ -196,10 +192,7 @@ export const createPurchaseAction = async (
   data: CreatePurchaseData,
 ): Promise<PurchaseResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canReceive");
 
     const supabase = await createSupabaseClient();
     const {
@@ -260,7 +253,7 @@ export const createPurchaseAction = async (
       const itemDiscount = itemSubtotal * ((item.discount || 0) / 100);
       const discountedAmount = itemSubtotal - itemDiscount;
       const itemTax =
-        discountedAmount * ((item.taxRate || product.taxRate.toNumber()) / 100);
+        discountedAmount * ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
       subtotal += itemSubtotal;
       totalDiscountAmount += itemDiscount;
@@ -270,6 +263,7 @@ export const createPurchaseAction = async (
     const totalAmount = subtotal - totalDiscountAmount + totalTaxAmount;
 
     const purchase = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       // Create purchase
       const newPurchase = await tx.purchase.create({
         data: {
@@ -302,7 +296,7 @@ export const createPurchaseAction = async (
         const discountedAmount = itemSubtotal - itemDiscount;
         const itemTax =
           discountedAmount *
-          ((item.taxRate || product.taxRate.toNumber()) / 100);
+          ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
         // Create purchase item
         await tx.purchaseItem.create({
@@ -312,7 +306,7 @@ export const createPurchaseAction = async (
             quantity: new Decimal(item.quantity),
             unitPrice: new Decimal(item.unitPrice),
             totalPrice: new Decimal(itemSubtotal),
-            taxRate: new Decimal(item.taxRate || product.taxRate.toNumber()),
+            taxRate: new Decimal(item.taxRate ?? product.taxRate.toNumber()),
             taxAmount: new Decimal(itemTax),
             discount: new Decimal(item.discount || 0),
           },
@@ -322,6 +316,7 @@ export const createPurchaseAction = async (
         if (product.trackInventory) {
           const inventory = await tx.inventory.findFirst({
             where: {
+              warehouseId,
               productId: item.productId,
               businessId,
             },
@@ -405,15 +400,12 @@ export const updatePurchaseAction = async (
   data: UpdatePurchaseData,
 ): Promise<PurchaseResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canReceive");
 
     // Verify purchase exists
     const existingPurchase = await prisma.purchase.findFirst({
       where: {
-        id: data.id,
+        warehouseId: null, id: data.id,
         businessId,
       },
       include: {
@@ -494,7 +486,7 @@ export const updatePurchaseAction = async (
         const discountedAmount = itemSubtotal - itemDiscount;
         const itemTax =
           discountedAmount *
-          ((item.taxRate || product.taxRate.toNumber()) / 100);
+          ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
         subtotal += itemSubtotal;
         totalDiscountAmount += itemDiscount;
@@ -516,14 +508,31 @@ export const updatePurchaseAction = async (
     }
 
     const purchase = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       // Update purchase
       const updatedPurchase = await tx.purchase.update({
-        where: { id: data.id },
+        where: { warehouseId: null, id: data.id, businessId, updatedAt: existingPurchase.updatedAt },
         data: updateData,
       });
 
       // Update items if provided
       if (data.items) {
+        const changes = new Map<string, number>();
+        for (const item of existingPurchase.items) {
+          changes.set(item.productId, (changes.get(item.productId) ?? 0) - item.quantity.toNumber());
+        }
+        for (const item of data.items) {
+          changes.set(item.productId, (changes.get(item.productId) ?? 0) + item.quantity);
+        }
+        for (const [productId, delta] of changes) {
+          if (delta >= 0) continue;
+          const inventory = await tx.inventory.findUnique({
+            where: { productId_warehouseId: { productId, warehouseId } },
+          });
+          if (inventory && inventory.quantity + delta < inventory.reservedQty) {
+            throw new Error("Purchase changes would consume reserved or unavailable stock");
+          }
+        }
         // Revert inventory changes for existing items
         for (const existingItem of existingPurchase.items) {
           const product = await tx.product.findFirst({
@@ -533,6 +542,7 @@ export const updatePurchaseAction = async (
           if (product?.trackInventory) {
             const inventory = await tx.inventory.findFirst({
               where: {
+                warehouseId,
                 productId: existingItem.productId,
                 businessId,
               },
@@ -571,7 +581,7 @@ export const updatePurchaseAction = async (
           const discountedAmount = itemSubtotal - itemDiscount;
           const itemTax =
             discountedAmount *
-            ((item.taxRate || product.taxRate.toNumber()) / 100);
+            ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
           // Create purchase item
           await tx.purchaseItem.create({
@@ -581,7 +591,7 @@ export const updatePurchaseAction = async (
               quantity: new Decimal(item.quantity),
               unitPrice: new Decimal(item.unitPrice),
               totalPrice: new Decimal(itemSubtotal),
-              taxRate: new Decimal(item.taxRate || product.taxRate.toNumber()),
+              taxRate: new Decimal(item.taxRate ?? product.taxRate.toNumber()),
               taxAmount: new Decimal(itemTax),
               discount: new Decimal(item.discount || 0),
             },
@@ -591,6 +601,7 @@ export const updatePurchaseAction = async (
           if (product.trackInventory) {
             const inventory = await tx.inventory.findFirst({
               where: {
+                warehouseId,
                 productId: item.productId,
                 businessId,
               },
@@ -629,14 +640,11 @@ export const cancelPurchaseAction = async (
   id: string,
 ): Promise<PurchaseResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canReceive");
 
     const existingPurchase = await prisma.purchase.findFirst({
       where: {
-        id,
+        warehouseId: null, id,
         businessId,
       },
       include: {
@@ -657,9 +665,10 @@ export const cancelPurchaseAction = async (
     }
 
     const purchase = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       // Update purchase status
       const cancelledPurchase = await tx.purchase.update({
-        where: { id },
+        where: { warehouseId: null, id, businessId, updatedAt: existingPurchase.updatedAt, status: existingPurchase.status },
         data: {
           status: PurchaseStatus.CANCELLED,
           updatedAt: new Date(),
@@ -675,12 +684,16 @@ export const cancelPurchaseAction = async (
         if (product?.trackInventory) {
           const inventory = await tx.inventory.findFirst({
             where: {
+              warehouseId,
               productId: item.productId,
               businessId,
             },
           });
 
           if (inventory) {
+            if (inventory.quantity - item.quantity.toNumber() < inventory.reservedQty) {
+              throw new Error("Purchase cancellation would consume reserved or unavailable stock");
+            }
             await tx.inventory.update({
               where: { id: inventory.id },
               data: {
@@ -727,78 +740,29 @@ export const recordPurchasePaymentAction = async (
   notes?: string,
 ): Promise<PurchaseResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
-
-    const purchase = await prisma.purchase.findFirst({
-      where: {
-        id: purchaseId,
-        businessId,
-      },
-    });
-
-    if (!purchase) {
-      throw new Error("Purchase not found");
-    }
-
-    if (amount <= 0) {
-      throw new Error("Payment amount must be greater than 0");
-    }
-
-    if (amount > purchase.balanceAmount.toNumber()) {
-      throw new Error("Payment amount cannot exceed balance amount");
-    }
-
-    const newPaidAmount = purchase.paidAmount.toNumber() + amount;
-    const newBalanceAmount = purchase.totalAmount.toNumber() - newPaidAmount;
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required to record payments");
+    if (typeof purchaseId !== "string" || !purchaseId.trim()) throw new Error("Invalid purchase ID");
+    const payment = legacyPaymentAmount(amount, paymentMethod);
 
     const updatedPurchase = await prisma.$transaction(async (tx) => {
-      // Update purchase payment amounts
+      await lockBusinessStock(tx, businessId);
+      const where = { id: purchaseId.trim(), businessId, warehouseId: null };
+      const purchase = await tx.purchase.findFirst({ where });
+      if (!purchase) throw new Error("Purchase not found");
+      if (purchase.status === PurchaseStatus.CANCELLED) throw new Error("Cannot record payment for cancelled purchase");
+
+      const balances = legacyPaymentBalances(purchase, payment);
       const updated = await tx.purchase.update({
-        where: { id: purchaseId },
+        where,
         data: {
-          paidAmount: new Decimal(newPaidAmount),
-          balanceAmount: new Decimal(newBalanceAmount),
-          status:
-            newBalanceAmount <= 0 ? PurchaseStatus.COMPLETED : purchase.status,
-          updatedAt: new Date(),
+          ...balances,
+          status: balances.balanceAmount.isZero() ? PurchaseStatus.COMPLETED : purchase.status,
         },
       });
-
-      // Create transaction record
-      const cashAccount = await tx.account.findFirst({
-        where: {
-          businessId,
-          accountType: "CASH",
-        },
-      });
-
-      const payablesAccount = await tx.account.findFirst({
-        where: {
-          businessId,
-          accountType: "ACCOUNTS_PAYABLE",
-        },
-      });
-
-      if (cashAccount && payablesAccount) {
-        await tx.transaction.create({
-          data: {
-            businessId,
-            description: `Payment made for purchase ${purchase.purchaseNumber}`,
-            amount: new Decimal(amount),
-            type: "PAYMENT",
-            debitAccountId: payablesAccount.id,
-            creditAccountId: cashAccount.id,
-            purchaseId: purchaseId,
-            partyId: purchase.partyId,
-            reference: `PUR-${purchase.purchaseNumber}`,
-            notes,
-          },
-        });
-      }
-
+      await postCommercialLedger(tx, { businessId, purchaseId: purchase.id, partyId: purchase.partyId },
+        payment, "payable", "cash", "PAYMENT", `PUR-${purchase.purchaseNumber}`,
+        `Payment made for purchase ${purchase.purchaseNumber}`, notes?.trim() || null);
       return updated;
     });
 
@@ -818,10 +782,7 @@ export const getPurchaseStatsAction = async (
   dateTo?: Date,
 ) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const whereClause: any = { businessId };
 
@@ -835,13 +796,13 @@ export const getPurchaseStatsAction = async (
       await Promise.all([
         prisma.purchase.count({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: PurchaseStatus.CANCELLED },
           },
         }),
         prisma.purchase.aggregate({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: PurchaseStatus.CANCELLED },
           },
           _sum: {
@@ -850,7 +811,7 @@ export const getPurchaseStatsAction = async (
         }),
         prisma.purchase.aggregate({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: PurchaseStatus.CANCELLED },
           },
           _sum: {
@@ -859,7 +820,7 @@ export const getPurchaseStatsAction = async (
         }),
         prisma.purchase.aggregate({
           where: {
-            ...whereClause,
+            warehouseId: null, ...whereClause,
             status: { not: PurchaseStatus.CANCELLED },
             balanceAmount: { gt: 0 },
           },

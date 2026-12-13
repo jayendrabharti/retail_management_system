@@ -1,7 +1,7 @@
 "use server";
 
 import prisma from "@/prisma/client";
-import { Business, AccountType } from "@prisma/client";
+import { Business, AccountType, type Prisma } from "@prisma/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import {
@@ -59,7 +59,7 @@ interface BusinessActionResult {
 }
 
 interface BusinessListResult {
-  data: Business[] | null;
+  data: (Business & { canManage: boolean })[] | null;
   errorMessage: string | null;
 }
 
@@ -80,15 +80,15 @@ export const getBusinessesAction = async (): Promise<BusinessListResult> => {
       where: { userId: user.id },
     });
 
-    if (!dbUser) {
+    if (!dbUser?.isActive) {
       throw new Error("User not found in database");
     }
 
-    // Get businesses owned by the user
+    // Show businesses the user owns or can select as an active member.
     const businesses = await prisma.business.findMany({
       where: {
-        ownerId: dbUser.id,
         isActive: true,
+        OR: [{ ownerId: dbUser.id }, { users: { some: { userId: dbUser.id, isActive: true } } }],
       },
       include: {
         owner: {
@@ -97,21 +97,13 @@ export const getBusinessesAction = async (): Promise<BusinessListResult> => {
             email: true,
           },
         },
-        _count: {
-          select: {
-            users: true,
-            products: true,
-            sales: true,
-            purchases: true,
-          },
-        },
       },
       orderBy: {
         createdAt: "desc",
       },
     });
 
-    return { data: businesses, errorMessage: null };
+    return { data: businesses.map((business) => ({ ...business, canManage: business.ownerId === dbUser.id })), errorMessage: null };
   } catch (error) {
     console.error("Error fetching businesses:", error);
     return { data: null, errorMessage: getErrorMessage(error) };
@@ -139,8 +131,8 @@ export const getBusinessAction = async (): Promise<BusinessActionResult> => {
       where: { userId: user.id },
     });
 
-    if (!dbUser) {
-      throw new Error("User not found in database");
+    if (!dbUser?.isActive) {
+      throw new Error("Business access denied");
     }
 
     // Check if user has access to this business (owner or team member)
@@ -169,14 +161,6 @@ export const getBusinessAction = async (): Promise<BusinessActionResult> => {
         },
         addresses: {
           where: { isDeleted: false },
-        },
-        _count: {
-          select: {
-            users: true,
-            products: true,
-            sales: true,
-            purchases: true,
-          },
         },
       },
     });
@@ -240,11 +224,12 @@ export const createBusinessAction = async (
       errorMessage: userError || "Failed to get or create user",
     };
   }
+  if (!dbUser.isActive) return { data: null, errorMessage: "Business access denied" };
 
   // Create business
   const { data: business, error: businessError } = await safePrismaOperation(
-    async () => {
-      return await prisma.business.create({
+    () => prisma.$transaction(async (tx) => {
+      const created = await tx.business.create({
         data: {
           name: data.name,
           description: data.description,
@@ -267,7 +252,12 @@ export const createBusinessAction = async (
           },
         },
       });
-    },
+      await tx.businessUser.create({
+        data: { businessId: created.id, userId: dbUser.id, role: "BUSINESS_OWNER", isActive: true },
+      });
+      await createDefaultAccounts(created.id, tx);
+      return created;
+    }),
   );
 
   if (businessError || !business) {
@@ -275,34 +265,6 @@ export const createBusinessAction = async (
       data: null,
       errorMessage: businessError || "Failed to create business",
     };
-  }
-
-  // Create default business user entry
-  const { error: businessUserError } = await safePrismaOperation(async () => {
-    return await prisma.businessUser.create({
-      data: {
-        businessId: business.id,
-        userId: dbUser.id,
-        role: "BUSINESS_OWNER",
-        isActive: true,
-      },
-    });
-  });
-
-  if (businessUserError) {
-    console.error(
-      "Warning: Failed to create business user entry:",
-      businessUserError,
-    );
-    // Continue anyway - the business was created successfully
-  }
-
-  // Create default accounts for double-entry bookkeeping
-  try {
-    await createDefaultAccounts(business.id);
-  } catch (error) {
-    console.error("Warning: Failed to create default accounts:", error);
-    // Continue anyway - the business was created successfully
   }
 
   revalidatePath("/");
@@ -329,8 +291,8 @@ export const updateBusinessAction = async (
       where: { userId: user.id },
     });
 
-    if (!dbUser) {
-      throw new Error("User not found in database");
+    if (!dbUser?.isActive) {
+      throw new Error("Business access denied");
     }
 
     // Check if user owns this business
@@ -407,8 +369,8 @@ export const deleteBusinessAction = async (data: {
       where: { userId: user.id },
     });
 
-    if (!dbUser) {
-      throw new Error("User not found in database");
+    if (!dbUser?.isActive) {
+      throw new Error("Business access denied");
     }
 
     // Soft delete business (set isActive to false)
@@ -455,8 +417,8 @@ export const setCurrentBusinessId = async (data: { id: string }) => {
       where: { userId: user.id },
     });
 
-    if (!dbUser) {
-      throw new Error("User not found in database");
+    if (!dbUser?.isActive) {
+      throw new Error("Business access denied");
     }
 
     // Check if user has access to this business
@@ -487,6 +449,7 @@ export const setCurrentBusinessId = async (data: { id: string }) => {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
+      path: "/",
       maxAge: 60 * 60 * 24 * 30, // 30 days
     });
 
@@ -529,7 +492,7 @@ export const removeCurrentBusinessId = async () => {
  * Creates default accounting accounts for double-entry bookkeeping
  * This ensures every new business has the basic accounts needed for financial tracking
  */
-async function createDefaultAccounts(businessId: string) {
+async function createDefaultAccounts(businessId: string, tx: Prisma.TransactionClient) {
   const defaultAccounts = [
     { name: "Cash", accountType: AccountType.CASH, balance: 0 },
     { name: "Bank Account", accountType: AccountType.BANK, balance: 0 },
@@ -557,7 +520,7 @@ async function createDefaultAccounts(businessId: string) {
     },
   ];
 
-  await prisma.account.createMany({
+  await tx.account.createMany({
     data: defaultAccounts.map((account) => ({
       ...account,
       businessId,

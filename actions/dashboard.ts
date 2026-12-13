@@ -3,7 +3,7 @@
 import prisma from "@/prisma/client";
 import { SaleStatus, PurchaseStatus } from "@prisma/client";
 import { getErrorMessage } from "@/utils/utils";
-import { getCurrentBusinessId } from "./businesses";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
 
 /**
  * Dashboard Server Actions
@@ -25,10 +25,7 @@ export const getDashboardOverviewAction = async (
   dateTo?: Date,
 ) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     // Default to current month if no dates provided
     if (!dateFrom && !dateTo) {
@@ -75,7 +72,7 @@ export const getDashboardOverviewAction = async (
       // Sales statistics
       prisma.sale.aggregate({
         where: {
-          businessId,
+          warehouseId: null, businessId,
           status: { not: SaleStatus.CANCELLED },
           ...(dateFrom && { saleDate: { gte: dateFrom } }),
           ...(dateTo && { saleDate: { lte: dateTo } }),
@@ -87,7 +84,7 @@ export const getDashboardOverviewAction = async (
       // Total sales amount (all time)
       prisma.sale.aggregate({
         where: {
-          businessId,
+          warehouseId: null, businessId,
           status: { not: SaleStatus.CANCELLED },
         },
         _sum: { totalAmount: true },
@@ -95,7 +92,7 @@ export const getDashboardOverviewAction = async (
 
       // Recent sales
       prisma.sale.findMany({
-        where: { businessId },
+        where: { warehouseId: null, businessId },
         include: {
           party: { select: { name: true } },
           items: { include: { product: { select: { name: true } } } },
@@ -107,7 +104,7 @@ export const getDashboardOverviewAction = async (
       // Purchase statistics
       prisma.purchase.aggregate({
         where: {
-          businessId,
+          warehouseId: null, businessId,
           status: { not: PurchaseStatus.CANCELLED },
           ...(dateFrom && { purchaseDate: { gte: dateFrom } }),
           ...(dateTo && { purchaseDate: { lte: dateTo } }),
@@ -119,7 +116,7 @@ export const getDashboardOverviewAction = async (
       // Total purchase amount (all time)
       prisma.purchase.aggregate({
         where: {
-          businessId,
+          warehouseId: null, businessId,
           status: { not: PurchaseStatus.CANCELLED },
         },
         _sum: { totalAmount: true },
@@ -127,7 +124,7 @@ export const getDashboardOverviewAction = async (
 
       // Recent purchases
       prisma.purchase.findMany({
-        where: { businessId },
+        where: { warehouseId: null, businessId },
         include: {
           party: { select: { name: true } },
           items: { include: { product: { select: { name: true } } } },
@@ -144,7 +141,7 @@ export const getDashboardOverviewAction = async (
       // Low stock products
       prisma.inventory.count({
         where: {
-          businessId,
+          warehouseId, businessId,
           product: {
             isActive: true,
             trackInventory: true,
@@ -156,7 +153,7 @@ export const getDashboardOverviewAction = async (
       // Out of stock products
       prisma.inventory.count({
         where: {
-          businessId,
+          warehouseId, businessId,
           availableQty: { lte: 0 },
           product: {
             isActive: true,
@@ -237,7 +234,7 @@ export const getDashboardOverviewAction = async (
     // Get low stock items for alerts
     const lowStockItems = await prisma.inventory.findMany({
       where: {
-        businessId,
+        warehouseId, businessId,
         product: {
           isActive: true,
           trackInventory: true,
@@ -353,17 +350,14 @@ export const getDashboardOverviewAction = async (
 // Get sales chart data for dashboard
 export const getSalesChartDataAction = async (days: number = 30) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
 
     const sales = await prisma.sale.findMany({
       where: {
-        businessId,
+        warehouseId: null, businessId,
         status: { not: SaleStatus.CANCELLED },
         saleDate: { gte: startDate },
       },
@@ -410,13 +404,11 @@ export const getTopProductsAction = async (
   days?: number,
 ) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const whereClause: any = {
       sale: {
+        warehouseId: null,
         businessId,
         status: { not: SaleStatus.CANCELLED },
       },
@@ -492,17 +484,14 @@ export const getBusinessMetricsAction = async (
   previousPeriod: { from: Date; to: Date },
 ) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const [currentMetrics, previousMetrics] = await Promise.all([
       // Current period metrics
       Promise.all([
         prisma.sale.aggregate({
           where: {
-            businessId,
+            warehouseId: null, businessId,
             status: { not: SaleStatus.CANCELLED },
             saleDate: { gte: currentPeriod.from, lte: currentPeriod.to },
           },
@@ -511,7 +500,7 @@ export const getBusinessMetricsAction = async (
         }),
         prisma.purchase.aggregate({
           where: {
-            businessId,
+            warehouseId: null, businessId,
             status: { not: PurchaseStatus.CANCELLED },
             purchaseDate: { gte: currentPeriod.from, lte: currentPeriod.to },
           },
@@ -530,7 +519,7 @@ export const getBusinessMetricsAction = async (
       Promise.all([
         prisma.sale.aggregate({
           where: {
-            businessId,
+            warehouseId: null, businessId,
             status: { not: SaleStatus.CANCELLED },
             saleDate: { gte: previousPeriod.from, lte: previousPeriod.to },
           },
@@ -539,7 +528,7 @@ export const getBusinessMetricsAction = async (
         }),
         prisma.purchase.aggregate({
           where: {
-            businessId,
+            warehouseId: null, businessId,
             status: { not: PurchaseStatus.CANCELLED },
             purchaseDate: { gte: previousPeriod.from, lte: previousPeriod.to },
           },

@@ -2,11 +2,13 @@
 
 import prisma from "@/prisma/client";
 import { Quotation, QuotationItem, QuotationStatus } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { lockBusinessStock } from "@/lib/warehouse-access";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
+import { assignLegacyInvoiceNumber } from "@/lib/commercial-order";
 
 // Types
 interface CreateQuotationData {
@@ -60,10 +62,7 @@ export const getQuotationsAction = async (
   filters?: QuotationFilters,
 ): Promise<QuotationsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const whereClause: any = {
       businessId,
@@ -132,10 +131,7 @@ export const getQuotationAction = async (
   id: string,
 ): Promise<QuotationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const quotation = await prisma.quotation.findFirst({
       where: {
@@ -179,10 +175,7 @@ export const createQuotationAction = async (
   data: CreateQuotationData,
 ): Promise<QuotationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Verify party exists if provided
     if (data.partyId) {
@@ -222,7 +215,7 @@ export const createQuotationAction = async (
       const itemDiscount = itemSubtotal * ((item.discount || 0) / 100);
       const discountedAmount = itemSubtotal - itemDiscount;
       const itemTax =
-        discountedAmount * ((item.taxRate || product.taxRate.toNumber()) / 100);
+        discountedAmount * ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
       subtotal += itemSubtotal;
       totalDiscountAmount += itemDiscount;
@@ -265,7 +258,7 @@ export const createQuotationAction = async (
             quantity: item.quantity,
             unitPrice: new Decimal(item.unitPrice),
             totalPrice: new Decimal(itemSubtotal),
-            taxRate: new Decimal(item.taxRate || product.taxRate.toNumber()),
+            taxRate: new Decimal(item.taxRate ?? product.taxRate.toNumber()),
             discount: new Decimal(item.discount || 0),
           },
         });
@@ -289,10 +282,7 @@ export const updateQuotationAction = async (
   data: UpdateQuotationData,
 ): Promise<QuotationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Verify quotation exists
     const existingQuotation = await prisma.quotation.findFirst({
@@ -369,7 +359,7 @@ export const updateQuotationAction = async (
         const discountedAmount = itemSubtotal - itemDiscount;
         const itemTax =
           discountedAmount *
-          ((item.taxRate || product.taxRate.toNumber()) / 100);
+          ((item.taxRate ?? product.taxRate.toNumber()) / 100);
 
         subtotal += itemSubtotal;
         totalDiscountAmount += itemDiscount;
@@ -418,7 +408,7 @@ export const updateQuotationAction = async (
               quantity: item.quantity,
               unitPrice: new Decimal(item.unitPrice),
               totalPrice: new Decimal(itemSubtotal),
-              taxRate: new Decimal(item.taxRate || product.taxRate.toNumber()),
+              taxRate: new Decimal(item.taxRate ?? product.taxRate.toNumber()),
               discount: new Decimal(item.discount || 0),
             },
           });
@@ -443,14 +433,11 @@ export const deleteQuotationAction = async (
   id: string,
 ): Promise<QuotationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Check if quotation has been converted to sale
     const salesCount = await prisma.sale.count({
-      where: { quotationId: id },
+      where: { warehouseId: null, quotationId: id },
     });
 
     if (salesCount > 0) {
@@ -487,10 +474,7 @@ export const updateQuotationStatusAction = async (
   status: QuotationStatus,
 ): Promise<QuotationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const quotation = await prisma.quotation.findFirst({
       where: {
@@ -549,10 +533,7 @@ export const updateQuotationStatusAction = async (
 // Convert quotation to sale
 export const convertQuotationToSaleAction = async (id: string) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canPack");
 
     const quotation = await prisma.quotation.findFirst({
       where: {
@@ -586,6 +567,7 @@ export const convertQuotationToSaleAction = async (id: string) => {
       if (item.product.trackInventory) {
         const inventory = await prisma.inventory.findFirst({
           where: {
+            warehouseId,
             productId: item.productId,
             businessId,
           },
@@ -603,20 +585,18 @@ export const convertQuotationToSaleAction = async (id: string) => {
       }
     }
 
-    // Generate invoice number
-    const saleCount = await prisma.sale.count({
-      where: { businessId },
-    });
-    const invoiceNumber = `INV-${String(saleCount + 1).padStart(6, "0")}`;
-
     const sale = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      await tx.quotation.update({
+        where: { id, businessId, status: QuotationStatus.ACCEPTED, updatedAt: quotation.updatedAt },
+        data: { status: QuotationStatus.CONVERTED },
+      });
       // Create sale from quotation
       const newSale = await tx.sale.create({
         data: {
           partyId: quotation.partyId,
           quotationId: quotation.id,
           saleDate: new Date(),
-          invoiceNumber,
           subtotal: quotation.subtotal,
           taxAmount: quotation.taxAmount,
           discountAmount: quotation.discountAmount,
@@ -645,11 +625,16 @@ export const convertQuotationToSaleAction = async (id: string) => {
         if (item.product.trackInventory) {
           const inventory = await tx.inventory.findFirst({
             where: {
+              warehouseId,
               productId: item.productId,
               businessId,
             },
           });
 
+          if (!inventory || (inventory.availableQty < item.quantity &&
+            (!item.product.allowNegative || inventory.reservedQty > 0))) {
+            throw new Error("Insufficient available stock");
+          }
           if (inventory) {
             await tx.inventory.update({
               where: { id: inventory.id },
@@ -676,16 +661,7 @@ export const convertQuotationToSaleAction = async (id: string) => {
         }
       }
 
-      // Update quotation status
-      await tx.quotation.update({
-        where: { id },
-        data: {
-          status: QuotationStatus.CONVERTED,
-          updatedAt: new Date(),
-        },
-      });
-
-      return newSale;
+      return assignLegacyInvoiceNumber(tx, newSale);
     });
 
     revalidatePath("/quotations");
@@ -709,10 +685,7 @@ export const getQuotationStatsAction = async (
   dateTo?: Date,
 ) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const whereClause: any = { businessId };
 

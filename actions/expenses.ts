@@ -1,8 +1,8 @@
-"use server";
+import "server-only";
 
 import prisma from "@/prisma/client";
 import { Expense, PaymentMethod } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";

@@ -1,20 +1,15 @@
 "use client";
-import { FC, useRef, useState, useTransition } from "react";
+import { Suspense, useState, useTransition } from "react";
 import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
 import {
   InputOTP,
   InputOTPGroup,
   InputOTPSlot,
 } from "@/components/ui/input-otp";
-import { useRouter, useSearchParams } from "next/navigation";
-import { verifyOtpAction } from "@/actions/auth";
+import { useSearchParams } from "next/navigation";
+import { verifyPhoneOtpAction } from "@/actions/auth";
 import { Button } from "@/components/ui/button";
-interface VerifyPageProps {
-  searchParams: { phone?: string };
-}
-
-const VerifyPage: FC<VerifyPageProps> = () => {
-  const router = useRouter();
+function VerifyPhoneForm() {
   const searchParams = useSearchParams();
   const phone = searchParams.get("phone");
   const [otp, setOtp] = useState("");
@@ -23,13 +18,12 @@ const VerifyPage: FC<VerifyPageProps> = () => {
   const verify = () => {
     if (!(phone && otp)) return;
     startVerifyingTransition(async () => {
-      const { errorMessage } = await verifyOtpAction({ phone, otp });
+      const { errorMessage } = await verifyPhoneOtpAction({ phone, otp });
       if (errorMessage) {
         alert(errorMessage);
         return;
       }
-      alert("Verified!!");
-      router.push(`/dashboard`);
+      window.location.replace("/dashboard/select-business");
     });
   };
 
@@ -68,6 +62,12 @@ const VerifyPage: FC<VerifyPageProps> = () => {
       </Button>
     </div>
   );
-};
+}
 
-export default VerifyPage;
+export default function VerifyPage() {
+  return (
+    <Suspense fallback={<p>Loading verification…</p>}>
+      <VerifyPhoneForm />
+    </Suspense>
+  );
+}

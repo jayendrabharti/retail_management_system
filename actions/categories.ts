@@ -1,11 +1,10 @@
-"use server";
+import "server-only";
 
 import prisma from "@/prisma/client";
 import { Category } from "@prisma/client";
-import { createSupabaseClient } from "@/supabase/server";
+import { requireLegacyWarehouse, requireBusinessLedger } from "@/lib/current-warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
 
 // Types
 interface CreateCategoryData {
@@ -35,10 +34,7 @@ interface CategoriesResult {
 // Get all categories for current business
 export const getCategoriesAction = async (): Promise<CategoriesResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const categories = await prisma.category.findMany({
       where: {
@@ -48,19 +44,19 @@ export const getCategoriesAction = async (): Promise<CategoriesResult> => {
       include: {
         parent: true,
         children: {
-          where: { isActive: true },
+          where: { businessId, isActive: true },
         },
         products: {
-          where: { isActive: true },
+          where: { businessId, isActive: true },
           select: { id: true },
         },
         _count: {
           select: {
             products: {
-              where: { isActive: true },
+              where: { businessId, isActive: true },
             },
             children: {
-              where: { isActive: true },
+              where: { businessId, isActive: true },
             },
           },
         },
@@ -80,10 +76,7 @@ export const getCategoryAction = async (
   id: string,
 ): Promise<CategoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const category = await prisma.category.findFirst({
       where: {
@@ -94,18 +87,18 @@ export const getCategoryAction = async (
       include: {
         parent: true,
         children: {
-          where: { isActive: true },
+          where: { businessId, isActive: true },
         },
         products: {
-          where: { isActive: true },
+          where: { businessId, isActive: true },
         },
         _count: {
           select: {
             products: {
-              where: { isActive: true },
+              where: { businessId, isActive: true },
             },
             children: {
-              where: { isActive: true },
+              where: { businessId, isActive: true },
             },
           },
         },
@@ -128,10 +121,7 @@ export const createCategoryAction = async (
   data: CreateCategoryData,
 ): Promise<CategoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Verify parent category exists if provided
     if (data.parentId) {
@@ -172,7 +162,7 @@ export const createCategoryAction = async (
       include: {
         parent: true,
         children: {
-          where: { isActive: true },
+          where: { businessId, isActive: true },
         },
         _count: {
           select: {
@@ -198,10 +188,7 @@ export const updateCategoryAction = async (
   data: UpdateCategoryData,
 ): Promise<CategoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Verify category exists
     const existingCategory = await prisma.category.findFirst({
@@ -254,7 +241,7 @@ export const updateCategoryAction = async (
 
     const category = await prisma.category.update({
       where: {
-        id: data.id,
+        id: data.id, businessId,
       },
       data: {
         ...(data.name !== undefined && { name: data.name }),
@@ -268,7 +255,7 @@ export const updateCategoryAction = async (
       include: {
         parent: true,
         children: {
-          where: { isActive: true },
+          where: { businessId, isActive: true },
         },
         _count: {
           select: {
@@ -294,10 +281,7 @@ export const deleteCategoryAction = async (
   id: string,
 ): Promise<CategoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Check if category has products
     const productsCount = await prisma.product.count({
@@ -327,7 +311,7 @@ export const deleteCategoryAction = async (
 
     const category = await prisma.category.update({
       where: {
-        id,
+        id, businessId,
       },
       data: {
         isActive: false,
@@ -349,10 +333,7 @@ export const deleteCategoryAction = async (
 export const getCategoryHierarchyAction =
   async (): Promise<CategoriesResult> => {
     try {
-      const businessId = await getCurrentBusinessId();
-      if (!businessId) {
-        throw new Error("No business selected");
-      }
+      const { businessId } = await requireLegacyWarehouse();
 
       // Get all categories and build tree structure
       const categories = await prisma.category.findMany({
@@ -362,21 +343,21 @@ export const getCategoryHierarchyAction =
         },
         include: {
           children: {
-            where: { isActive: true },
+            where: { businessId, isActive: true },
             include: {
               children: {
-                where: { isActive: true },
+                where: { businessId, isActive: true },
               },
               _count: {
                 select: {
-                  products: { where: { isActive: true } },
+                  products: { where: { businessId, isActive: true } },
                 },
               },
             },
           },
           _count: {
             select: {
-              products: { where: { isActive: true } },
+              products: { where: { businessId, isActive: true } },
             },
           },
         },

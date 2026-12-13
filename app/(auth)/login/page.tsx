@@ -59,10 +59,9 @@ export default function LogInPage() {
         }
       }
       refreshSession();
-      router.push(`/dashboard`);
-      toast.success("Verified!!", {
-        style: { background: "#22c55e", color: "#fff" }, // Tailwind green-500
-      });
+      const destination = new URLSearchParams(window.location.search).get("next") === "/staff"
+        ? "/staff" : "/dashboard/select-business";
+      window.location.replace(destination);
     });
   };
 

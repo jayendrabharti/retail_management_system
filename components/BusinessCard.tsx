@@ -1,6 +1,6 @@
 "use client";
 import { formatTimestamp } from "@/utils/utils";
-import { Businesses } from "@prisma/client";
+import { Business } from "@prisma/client";
 import { Button } from "./ui/button";
 import { Loader2Icon, PencilIcon, Trash2Icon } from "lucide-react";
 import { Separator } from "./ui/separator";
@@ -8,7 +8,7 @@ import { useTransition } from "react";
 import { useCurrentBusiness } from "@/providers/BusinessProvider";
 import { Badge } from "./ui/badge";
 
-export default function BusinessCard({ business }: { business: Businesses }) {
+export default function BusinessCard({ business }: { business: Business & { canManage: boolean } }) {
   const { businessId, switchBusinessId, deleteBusiness, updateBusiness } =
     useCurrentBusiness();
 
@@ -40,6 +40,7 @@ export default function BusinessCard({ business }: { business: Businesses }) {
     <div className="bg-card rounded-lg shadow-md p-6 flex flex-col hover:shadow-lg transition-shadow border border-border">
       <div className="flex flex-row w-full items-center space-x-1">
         <span className="text-lg font-semibold mb-2">{business.name}</span>
+        {business.canManage && <>
         <Button
           variant={"outline"}
           size={"icon"}
@@ -59,6 +60,7 @@ export default function BusinessCard({ business }: { business: Businesses }) {
         >
           {deleting ? <Loader2Icon className="animate-spin" /> : <Trash2Icon />}
         </Button>
+        </>}
       </div>
       <Separator className="my-1" />
       <span className="text-xs text-zinc-400">

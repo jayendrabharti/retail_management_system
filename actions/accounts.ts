@@ -7,11 +7,12 @@ import {
   AccountType,
   TransactionType,
 } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { requireBusinessLedger } from "@/lib/current-warehouse-access";
+import { legacyTransactionScope } from "@/lib/warehouse-access";
 
 // Types
 interface CreateAccountData {
@@ -69,10 +70,7 @@ interface TransactionsResult {
 // Get all accounts for current business
 export const getAccountsAction = async (): Promise<AccountsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const accounts = await prisma.account.findMany({
       where: {
@@ -104,10 +102,7 @@ export const getAccountsAction = async (): Promise<AccountsResult> => {
 // Get account by ID
 export const getAccountAction = async (id: string): Promise<AccountResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const account = await prisma.account.findFirst({
       where: {
@@ -120,6 +115,7 @@ export const getAccountAction = async (id: string): Promise<AccountResult> => {
           where: { isActive: true },
         },
         debitTransactions: {
+          where: legacyTransactionScope(businessId),
           orderBy: { transactionDate: "desc" },
           take: 20,
           include: {
@@ -131,6 +127,7 @@ export const getAccountAction = async (id: string): Promise<AccountResult> => {
           },
         },
         creditTransactions: {
+          where: legacyTransactionScope(businessId),
           orderBy: { transactionDate: "desc" },
           take: 20,
           include: {
@@ -160,10 +157,7 @@ export const createAccountAction = async (
   data: CreateAccountData,
 ): Promise<AccountResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Check if account name already exists
     const existingAccount = await prisma.account.findFirst({
@@ -223,10 +217,7 @@ export const updateAccountAction = async (
   data: UpdateAccountData,
 ): Promise<AccountResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Verify account exists
     const existingAccount = await prisma.account.findFirst({
@@ -292,10 +283,7 @@ export const updateAccountAction = async (
 // Get account balance
 export const getAccountBalanceAction = async (accountId: string) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const account = await prisma.account.findFirst({
       where: {
@@ -329,14 +317,9 @@ export const getTransactionsAction = async (
   limit: number = 50,
 ): Promise<TransactionsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
-    const whereClause: any = {
-      businessId,
-    };
+    const whereClause = legacyTransactionScope(businessId);
 
     if (accountId) {
       whereClause.OR = [
@@ -379,10 +362,7 @@ export const createTransactionAction = async (
   data: CreateTransactionData,
 ): Promise<TransactionResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Verify both accounts exist and belong to business
     const [debitAccount, creditAccount] = await Promise.all([
@@ -415,6 +395,12 @@ export const createTransactionAction = async (
     }
 
     const transaction = await prisma.$transaction(async (tx) => {
+      if (data.saleId && !await tx.sale.findUnique({ where: { warehouseId: null, id: data.saleId, businessId }, select: { id: true } })) {
+        throw new Error("Sale not found");
+      }
+      if (data.purchaseId && !await tx.purchase.findUnique({ where: { warehouseId: null, id: data.purchaseId, businessId }, select: { id: true } })) {
+        throw new Error("Purchase not found");
+      }
       // Create transaction record
       const newTransaction = await tx.transaction.create({
         data: {
@@ -476,10 +462,7 @@ export const createTransactionAction = async (
 // Get trial balance
 export const getTrialBalanceAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const accounts = await prisma.account.findMany({
       where: {
@@ -532,10 +515,7 @@ export const getTrialBalanceAction = async () => {
 // Get profit and loss statement
 export const getProfitLossAction = async (dateFrom: Date, dateTo: Date) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Get revenue accounts (REVENUE type)
     const revenueAccounts = await prisma.account.findMany({
@@ -633,10 +613,7 @@ export const getProfitLossAction = async (dateFrom: Date, dateTo: Date) => {
 // Get balance sheet
 export const getBalanceSheetAction = async (asOfDate: Date) => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Get all accounts with their balances as of the specified date
     const accounts = await prisma.account.findMany({
