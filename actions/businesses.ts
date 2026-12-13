@@ -63,6 +63,13 @@ interface BusinessListResult {
   errorMessage: string | null;
 }
 
+function accessibleBusinesses(userId: string): Prisma.BusinessWhereInput {
+  return {
+    isActive: true,
+    OR: [{ ownerId: userId }, { users: { some: { userId, isActive: true } } }],
+  };
+}
+
 export const getBusinessesAction = async (): Promise<BusinessListResult> => {
   try {
     const supabase = await createSupabaseClient();
@@ -86,10 +93,7 @@ export const getBusinessesAction = async (): Promise<BusinessListResult> => {
 
     // Show businesses the user owns or can select as an active member.
     const businesses = await prisma.business.findMany({
-      where: {
-        isActive: true,
-        OR: [{ ownerId: dbUser.id }, { users: { some: { userId: dbUser.id, isActive: true } } }],
-      },
+      where: accessibleBusinesses(dbUser.id),
       include: {
         owner: {
           select: {
@@ -176,9 +180,18 @@ export const getBusinessAction = async (): Promise<BusinessActionResult> => {
   }
 };
 
-export const createBusinessAction = async (
-  data: CreateBusinessData,
-): Promise<BusinessActionResult> => {
+export async function createBusinessAction(data: CreateBusinessData): Promise<BusinessActionResult> {
+  return provisionBusiness(data, false);
+}
+
+export async function ensureInitialBusinessAction(): Promise<BusinessActionResult> {
+  return provisionBusiness({ name: "My Business" }, true);
+}
+
+async function provisionBusiness(data: CreateBusinessData, initial: boolean): Promise<BusinessActionResult> {
+  const name = typeof data?.name === "string" ? data.name.trim() : "";
+  if (!name) return { data: null, errorMessage: "Enter a business name" };
+
   const { data: user, error: authError } = await safeSupabaseUserOperation(
     async () => {
       const supabase = await createSupabaseClient();
@@ -194,16 +207,15 @@ export const createBusinessAction = async (
     return { data: null, errorMessage: "User ID not found" };
   }
 
-  // Get or create user in our database
-  const { data: dbUser, error: userError } = await safePrismaOperation(
-    async () => {
-      let existingUser = await prisma.user.findUnique({
+  const { data: business, error: businessError } = await safePrismaOperation(
+    () => prisma.$transaction(async (tx) => {
+      // Automatic initialization and explicit creation share this per-user lock.
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${`business-provision:${user.id}`}, 0))`;
+      let dbUser = await tx.user.findUnique({
         where: { userId: user.id },
       });
-
-      if (!existingUser) {
-        // Create user if doesn't exist
-        existingUser = await prisma.user.create({
+      if (!dbUser && !initial) {
+        dbUser = await tx.user.create({
           data: {
             userId: user.id,
             phone: user.phone || "",
@@ -213,25 +225,17 @@ export const createBusinessAction = async (
           },
         });
       }
-
-      return existingUser;
-    },
-  );
-
-  if (userError || !dbUser) {
-    return {
-      data: null,
-      errorMessage: userError || "Failed to get or create user",
-    };
-  }
-  if (!dbUser.isActive) return { data: null, errorMessage: "Business access denied" };
-
-  // Create business
-  const { data: business, error: businessError } = await safePrismaOperation(
-    () => prisma.$transaction(async (tx) => {
+      if (!dbUser?.isActive) return null;
+      if (initial) {
+        const existing = await tx.business.findFirst({
+          where: accessibleBusinesses(dbUser.id),
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        });
+        if (existing) return existing;
+      }
       const created = await tx.business.create({
         data: {
-          name: data.name,
+          name,
           description: data.description,
           email: data.email,
           phone: data.phone,
@@ -263,7 +267,7 @@ export const createBusinessAction = async (
   if (businessError || !business) {
     return {
       data: null,
-      errorMessage: businessError || "Failed to create business",
+      errorMessage: businessError || "Business access denied",
     };
   }
 
@@ -271,7 +275,7 @@ export const createBusinessAction = async (
   revalidatePath("/businesses");
 
   return { data: business, errorMessage: null };
-};
+}
 
 export const updateBusinessAction = async (
   data: UpdateBusinessData,

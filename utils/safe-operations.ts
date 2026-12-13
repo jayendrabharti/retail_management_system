@@ -9,29 +9,15 @@ export async function safePrismaOperation<T>(
     const result = await operation();
     return { data: result, error: null };
   } catch (error) {
-    console.error("Prisma operation error:", error);
-    
-    // Handle specific Prisma errors
-    if (error && typeof error === 'object' && 'code' in error) {
-      const prismaError = error as any;
-      
-      switch (prismaError.code) {
-        case 'P2002':
-          return { data: null, error: "A record with this information already exists" };
-        case 'P2025':
-          return { data: null, error: "Record not found" };
-        case 'P2003':
-          return { data: null, error: "Foreign key constraint failed" };
-        case 'P2021':
-          return { data: null, error: "Table does not exist in the database" };
-        case 'P2022':
-          return { data: null, error: "Column does not exist in the database" };
-        default:
-          return { data: null, error: `Database error: ${prismaError.message || 'Unknown error'}` };
-      }
+    const code = error && typeof error === "object" && "code" in error &&
+      typeof error.code === "string" && /^P\d{4}$/.test(error.code) ? error.code : null;
+    console.error("Prisma operation failed", code ?? "UNKNOWN");
+    switch (code) {
+      case "P2002": return { data: null, error: "A record with this information already exists" };
+      case "P2025": return { data: null, error: "Record not found" };
+      case "P2003": return { data: null, error: "A related record is unavailable" };
+      default: return { data: null, error: "The database operation could not be completed" };
     }
-    
-    return { data: null, error: getErrorMessage(error) };
   }
 }
 

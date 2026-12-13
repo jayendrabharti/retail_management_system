@@ -1,7 +1,7 @@
 "use client";
 import {
-  createBusinessAction,
   deleteBusinessAction,
+  ensureInitialBusinessAction,
   getBusinessesAction,
   getCurrentBusinessId,
   setCurrentBusinessId,
@@ -94,10 +94,7 @@ export function BusinessProvider({
 
           // Auto-create default business for new users
           if (businesses.length === 0) {
-            const { data: newBusiness, errorMessage } =
-              await createBusinessAction({
-                name: "My Business",
-              });
+            const { data: newBusiness, errorMessage } = await ensureInitialBusinessAction();
 
             if (errorMessage) {
               console.error("Error creating business:", errorMessage);

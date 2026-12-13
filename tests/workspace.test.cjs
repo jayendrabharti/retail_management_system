@@ -90,11 +90,20 @@ test("deployment mode rejects fixture shortcuts, insecure settings and the wrong
   assert.throws(() => assertWorkerIdentity(config, "staging", { name: "seed", role: "owner", mode: "staging" }), /does not match/);
 });
 
-test("the web server refuses to start against a database without its deployment marker", async () => {
+test("the web server verifies its database name and role as well as the deployment marker", async () => {
   const { verifyWebDatabase } = require("../scripts/deployment.cjs");
-  await assert.rejects(verifyWebDatabase("staging"), {
-    message: "Deployment web server could not verify its database environment marker",
-  });
+  const config = { DATABASE_URL: process.env.DATABASE_URL,
+    SEED_WEB_DATABASE_NAME: "seed_enhancement", SEED_WEB_DATABASE_ROLE: "seed_workspace" };
+  const denied = { message: "Deployment web server could not verify its database identity" };
+  await assert.rejects(verifyWebDatabase("staging", config), denied);
+  await assert.rejects(verifyWebDatabase("staging", { ...config, SEED_WEB_DATABASE_NAME: "" }), /expected web database/);
+
+  const marked = new URL(config.DATABASE_URL);
+  marked.searchParams.set("options", "-c seed.deployment=staging");
+  const staged = { ...config, DATABASE_URL: marked.toString() };
+  await assert.doesNotReject(verifyWebDatabase("staging", staged));
+  await assert.rejects(verifyWebDatabase("staging", { ...staged, SEED_WEB_DATABASE_NAME: "wrong-database" }), denied);
+  await assert.rejects(verifyWebDatabase("staging", { ...staged, SEED_WEB_DATABASE_ROLE: "wrong-role" }), denied);
 });
 
 test("dashboard totals are derived from sales and enforce warehouse and business scope", async () => {
@@ -183,6 +192,39 @@ test("legacy business and user operations enforce active membership and platform
   } finally {
     await db.user.update({ where: { id: owner.id }, data: { isActive: true } });
   }
+});
+
+test("concurrent first-business requests share one business, membership, and ledger", async () => {
+  const { createBusinessAction, ensureInitialBusinessAction, getBusinessesAction } = require("../actions/businesses.ts");
+  const authId = randomUUID();
+  const profile = await db.user.create({ data: {
+    userId: authId, phone: "+1" + String(Number.parseInt(authId.slice(0, 8), 16)).padStart(10, "0"),
+    fullName: "First business fixture", role: "BUSINESS_OWNER",
+  } });
+  fixture.setSession(authId, undefined);
+  const bootstrap = async () => {
+    assert.deepEqual((await getBusinessesAction()).data, []);
+    return ensureInitialBusinessAction;
+  };
+  const requests = await Promise.all([bootstrap(), bootstrap()]);
+  const [first, second] = await Promise.all(requests.map((start) => start()));
+  assert.equal(first.errorMessage, null);
+  assert.equal(second.errorMessage, null);
+  assert.equal(first.data.id, second.data.id);
+  assert.equal(await db.business.count({ where: { ownerId: profile.id } }), 1);
+  assert.equal(await db.businessUser.count({ where: { businessId: first.data.id, userId: profile.id } }), 1);
+  assert.equal(await db.account.count({ where: { businessId: first.data.id } }), 8);
+  assert.match((await createBusinessAction({ name: "  " })).errorMessage, /business name/);
+  const manual = await createBusinessAction({ name: "Second business" });
+  assert.equal(manual.errorMessage, null);
+  assert.notEqual(manual.data.id, first.data.id);
+
+  const staff = fixtures.users["employee-a"];
+  fixture.setSession(staff.userId, undefined);
+  assert.equal((await ensureInitialBusinessAction()).data.id, fixtures.businesses.a.id);
+  assert.equal(await db.business.count({ where: { ownerId: staff.id } }), 0);
+  fixture.setSession(randomUUID(), undefined);
+  assert.match((await ensureInitialBusinessAction()).errorMessage, /denied/i);
 });
 
 test("inventory actions enforce session, active membership, role and product ownership", async () => {

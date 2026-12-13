@@ -57,13 +57,24 @@ function assertWorkerIdentity(env, mode, identity) {
   }
 }
 
-async function verifyWebDatabase(mode) {
-  const db = createDatabaseClient(process.env.DATABASE_URL);
+function webDatabaseExpectation(env) {
+  if (!env.SEED_WEB_DATABASE_NAME || !env.SEED_WEB_DATABASE_ROLE) {
+    throw new Error("Configure the expected web database name and role");
+  }
+  return { name: env.SEED_WEB_DATABASE_NAME, role: env.SEED_WEB_DATABASE_ROLE };
+}
+
+async function verifyWebDatabase(mode, env = process.env) {
+  const expected = webDatabaseExpectation(env);
+  const db = createDatabaseClient(env.DATABASE_URL);
   try {
-    const [identity] = await db.$queryRaw`SELECT current_setting('seed.deployment', true) AS mode`;
-    if (identity?.mode !== mode) throw new Error();
+    const [identity] = await db.$queryRaw`
+      SELECT current_database() AS name, current_user AS role,
+             current_setting('seed.deployment', true) AS mode
+    `;
+    if (identity?.mode !== mode || identity.name !== expected.name || identity.role !== expected.role) throw new Error();
   } catch {
-    throw new Error("Deployment web server could not verify its database environment marker");
+    throw new Error("Deployment web server could not verify its database identity");
   } finally {
     await db.$disconnect();
   }
@@ -96,6 +107,7 @@ async function openWorkerDatabase({ requireLocalAuth = false } = {}) {
 async function main(command, args) {
   if (command !== "verify" && command !== "start") throw new Error("Use verify or start");
   const mode = deployedEnvironment();
+  webDatabaseExpectation(process.env);
   console.log(`Checked ${mode} environment configuration.`);
   if (command === "verify") return;
   await verifyWebDatabase(mode);

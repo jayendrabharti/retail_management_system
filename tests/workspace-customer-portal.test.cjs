@@ -286,6 +286,10 @@ test("new business and warehouse reconcile mixed order, purchase receipt, FIFO, 
   assert.deepEqual((await activity(ctx, "stripe:")).map(({ amount }) => amount.toFixed(2)), ["1150.00"]);
   assert.deepEqual(await inventory(), beforePayment);
   assert.equal((await db.warehousePackage.findUniqueOrThrow({ where: { id: parcel.id } })).status, "SHIPPED");
+  const { readDashboardSales } = require("../lib/dashboard-data.ts");
+  const report = await readDashboardSales(db, { userId: ctx.seed.users["owner-a"].userId, businessId: ctx.businessId });
+  assert.deepEqual(report.summary, { sales: "1150.00", paid: "1150.00", balance: "0.00", count: 1 });
+  assert.equal(report.recent[0].paymentStatus, "Paid");
 });
 
 test("verified invitations expire and revoke independently of staff, and simultaneous acceptance has one membership", async () => {
