@@ -1,5 +1,7 @@
 # Known limitations and release blockers
 
+**NOT APPROVED FOR DEPLOYMENT.** Review the [prioritized checklist](PRE_DEPLOYMENT_CHECKLIST.md) for owners, acceptance evidence, and impact by rollout scope.
+
 | Release blocker | Next acceptance step |
 | --- | --- |
 | Hosted staging configuration and recovery | Use a dedicated staging database and Supabase project. Bootstrap and verify runtime and worker roles. Exercise proxy/cache behavior, Auth confirmations, and full PostgreSQL, Auth, Storage and keyring restore. |

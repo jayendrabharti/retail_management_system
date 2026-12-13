@@ -1,5 +1,9 @@
 # SEED production-readiness review
 
+## 13 December 2026 production branch review
+
+The review corrected first-business provisioning, upgraded Nodemailer to the maintainer's patched release, and added web runtime database identity checks. All 78 isolated cases passed. The current feature, deployment, and handover documents record the verified scope and the remaining rollout gates. **NOT APPROVED FOR DEPLOYMENT.** [Test results](TEST_RESULTS.md) · [Review handover](GITHUB_REVIEW_HANDOVER.md) · [Release gates](PRE_DEPLOYMENT_CHECKLIST.md)
+
 ## 11 December 2026 Step 1
 
 | Release stage | Decision |
@@ -38,7 +42,7 @@ The database rehearsal verified 25 migrations, preserved 17 populated legacy tab
 
 The first local database run encountered Windows file permissions and was moved to a fresh disposable cluster. The feature walkthroughs required host Chromium for PDF rendering. The packing harness waited for the issued slip. Mobile offline navigation passed with network failures applied to the Chrome page and service worker. The fixed-phone automated OTP cases finished before the final Chrome workflows started. The final test logs are `.workspace/step1-isolated-auth-tests.log` and `.workspace/step1-isolated-regression.log`.
 
-See the [17-feature matrix](feature-completion-matrix.md), [security audit](security-audit-report.md), [deployment guide](deployment-guide.md), [manual acceptance instructions](manual-acceptance-tests.md), and [release blockers](known-limitations.md).
+See the [17-feature matrix](feature-completion-matrix.md), [security audit](SECURITY_AUDIT_REPORT.md), [deployment guide](DEPLOYMENT_GUIDE.md), [manual acceptance instructions](manual-acceptance-tests.md), and [release blockers](KNOWN_LIMITATIONS.md).
 
 ## 6 December 2026 follow-up
 
@@ -72,11 +76,11 @@ The continuation upgraded the web runtime to Next.js 16.5.0 and React 19.3.1 and
 | `npm.cmd run worker:native-push -- --once` | **BLOCKED.** The entry point requested an isolated Expo project and access token before polling. |
 | `node .workspace/production-readiness/dashboard-benchmark.cjs` | **PASSED.** On 50,000 synthetic rows, the query returned 28 grouped results instead of 40,000 raw rows with matching totals. Median time was 18.12 ms for the database rollup and 124.41 ms for application aggregation. Hosted capacity is **NOT RUN**. |
 | `npm.cmd run workspace:verify` | **FAILED against the older baseline.** It still reports the pre-existing difference in the original `prisma/client.ts`. The 6 December checkpoint comparison matched all 188 original paths and the original Git state. |
-| Hosted deployment, Stripe settlement, Shopify development-store operations, partner EDI, signed mobile installation | **BLOCKED.** Dedicated accounts, infrastructure and devices remain prerequisites. [Known limitations](known-limitations.md) |
+| Hosted deployment, Stripe settlement, Shopify development-store operations, partner EDI, signed mobile installation | **BLOCKED.** Dedicated accounts, infrastructure and devices remain prerequisites. [Known limitations](KNOWN_LIMITATIONS.md) |
 
 The verified source checkpoint contains 452 files. It is in `.workspace/production-readiness/resume-checkpoint-rjUCKe` with archive SHA-256 `591cb5ef8d45b0e290060db1564ec35e0f6d7ee88ba2c57361f24cd6504a32f1`. The original checkout's HEAD, status and 188 source hashes matched the checkpoint, as did the enhancement's environment digests and 27 migration files. The worktree remains local. Fresh logs use the `resume-` prefix in `.workspace/production-readiness`.
 
-See the [17-feature matrix](feature-completion-matrix.md), [security results](security-audit-report.md), [deployment guide](deployment-guide.md), and [manual acceptance tests](manual-acceptance-tests.md).
+See the [17-feature matrix](feature-completion-matrix.md), [security results](SECURITY_AUDIT_REPORT.md), [deployment guide](DEPLOYMENT_GUIDE.md), and [manual acceptance tests](manual-acceptance-tests.md).
 
 ## 5 December 2026 results
 
@@ -99,7 +103,7 @@ See the [17-feature matrix](feature-completion-matrix.md), [security results](se
 | A new business could appear to save even when its owner membership or starting ledger accounts failed to provision. | `actions/businesses.ts` creates the business, membership, and eight ledger accounts in one transaction. |
 | The warehouse workflow offered stock receiving before there was a connected product creation screen. | **Inventory → Product catalog** now lets administrators add categories and stock products using the existing services. Staff without administration rights receive a denial. |
 | Deployment had a hard-coded Supabase image host, no health probes, and worker entry points that accepted only the local database marker. | The app uses the configured storage host. Health routes separate process liveness from database readiness. A deployment preflight, a separate example environment, and a staging/production database identity guard support dedicated hosted workers. Local workers keep their existing safety checks. |
-| Synthetic channel and connection operations needed a stronger production boundary. Some unused legacy modules were declared as remotely callable actions even though they lacked equivalent access checks. | Shared fixture guards check the environment and exact isolated service addresses. Fixture channels are unavailable for import or new publication outside the sandbox. The dormant modules remain server-only. [Security details](security-audit-report.md) |
+| Synthetic channel and connection operations needed a stronger production boundary. Some unused legacy modules were declared as remotely callable actions even though they lacked equivalent access checks. | Shared fixture guards check the environment and exact isolated service addresses. Fixture channels are unavailable for import or new publication outside the sandbox. The dormant modules remain server-only. [Security details](SECURITY_AUDIT_REPORT.md) |
 
 ## Files changed since checkpoint
 
@@ -137,6 +141,6 @@ The fresh baseline passed 72 tests across 13 suites. Current-run logs and checkp
 | `npm.cmd run worker:webhooks`, `worker:channels`, `worker:edi` and `worker:automations` with `-- --once --business readiness-empty-worker-scope` | PASSED | The local guarded entry points finished. Delivery, retries, and restart cases are in their automated suites. `npm.cmd run deploy:verify` rejected the local configuration as expected. |
 | `npm.cmd run worker:native-push -- --once` | BLOCKED | The command stopped before queue processing and reported that an isolated Expo push project and access token are required. |
 | In `mobile`, `npm.cmd run typecheck`, `npx.cmd --no-install expo export --platform android`, and `npx.cmd --no-install expo export --platform ios` | PASSED | Android and iOS Hermes bundles exported. Native builds and installed-device checks are blocked. |
-| Hosted database and workers, real payment settlement, Shopify merchant, EDI partner, physical devices | BLOCKED | Dedicated service accounts and targets are unavailable in this phase. [Release gates and next checks](known-limitations.md) |
+| Hosted database and workers, real payment settlement, Shopify merchant, EDI partner, physical devices | BLOCKED | Dedicated service accounts and targets are unavailable in this phase. [Release gates and next checks](KNOWN_LIMITATIONS.md) |
 
-Production readiness still depends on the [deployment prerequisites](deployment-guide.md) and [release blockers](known-limitations.md).
+Production readiness still depends on the [deployment prerequisites](DEPLOYMENT_GUIDE.md) and [release blockers](KNOWN_LIMITATIONS.md).

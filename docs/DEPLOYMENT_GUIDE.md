@@ -4,9 +4,9 @@ This guide is for a future authorized deployment. This phase used local services
 
 ## Build and start
 
-1. Use a maintained Node.js release supported by Prisma, Supabase, and the worker loader. The local checks used Node 22.19.0, npm 11.4.2, and Next.js 16.5.0 with webpack. Install Chromium on the web host if PDF downloads will be enabled.
+1. Select hosting that can run the Next.js web process and supervised workers with separate credentials and network policies. The local checks used Node 22.19.0, npm 11.4.2, and Next.js 16.5.0 with webpack. Install Chromium on the web host if PDF downloads will be enabled. Keep staging and production on dedicated databases and Supabase projects.
 2. Inject the settings in [the deployment environment example](../.env.deployment.example) with the hosting provider’s environment and secret settings. Keep the local `.env` and every test phone configuration in the enhancement workspace. Set `SEED_DEPLOYMENT_ENV` explicitly. Use the staging Supabase URL and its public project key at build and runtime. HTTPS origins must be canonical and match the trust boundaries for staff and the customer portal.
-3. Configure PostgreSQL TLS with `sslmode=verify-full` and the hosting CA. Grant the web runtime and worker roles the operations they need, and give the migration role schema privileges only during the approved maintenance window. Set the web application `DATABASE_URL` to the runtime connection and `DIRECT_URL` to the migration connection. Use dedicated credentials for workers. Have the database administrator set `seed.deployment` at database level to the intended mode. Confirm the setting through both runtime and migration connections before applying migrations. [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres)
+3. Configure PostgreSQL TLS with `sslmode=verify-full` and the hosting CA. Grant the web runtime and worker roles only the required operations. Give the migration role schema privileges during the approved window. Set the web `DATABASE_URL` to the runtime connection and `DIRECT_URL` to the migration connection. Set `SEED_WEB_DATABASE_NAME` and `SEED_WEB_DATABASE_ROLE` from the independently approved runtime destination. Use dedicated credentials for workers. Have the database administrator set `seed.deployment` at database level to the intended mode. Confirm the setting through both runtime and migration connections before applying migrations. [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres)
 4. Set the Supabase Site URL and allow-list exact `/auth/callback` and `/portal/auth` URLs. Enable **Confirm email** and **Secure email change**. Configure sandbox SMTP and SMS. Verify storage bucket names, accepted MIME types, and row-level write policies for owner-scoped images. Keep private bills and export files behind SEED’s authenticated routes. Verify forwarded HTTPS headers, cookies and cache settings at the reverse proxy. [Supabase redirect configuration](https://supabase.com/docs/guides/auth/redirect-urls)
 
 From the configured deployment checkout, using the review-approved artifact and environment:
@@ -24,7 +24,11 @@ npx.cmd --no-install prisma migrate deploy
 npm.cmd run start:deployment
 ```
 
-`deploy:verify` checks configuration without reaching remote services. `start:deployment` reads the marker through the runtime connection and starts Next.js only if it matches `SEED_DEPLOYMENT_ENV`. Local previews use the [isolated workspace commands](feature-workspace.md#start-the-local-services).
+`deploy:verify` checks configuration fields. `start:deployment` opens the runtime connection and confirms the actual database name, login role, and `seed.deployment` marker before starting Next.js. Keep fixture flags disabled and checkout gated until provider acceptance. Local previews use the [isolated workspace commands](feature-workspace.md#start-the-local-services).
+
+## Hosted Auth, storage and proxy
+
+Use the canonical application and portal HTTPS origins in Supabase redirect allowlists. Configure hosted OTP and email delivery through the project's approved SMS and SMTP providers. Test confirmation, expired sessions, logout, and customer email recovery. Scope Storage bucket and write policies to the actual visibility requirements. The local image-bucket migration supports synthetic public images. Documents and exports in the app use scope checks and private no-store headers. At the proxy, verify HTTPS redirects, no-store for authenticated responses, compatible frame policy for approved tabs, and rate limits on public authentication and callbacks. [Operations runbook](OPERATIONS_RUNBOOK.md)
 
 ## Worker and provider setup
 

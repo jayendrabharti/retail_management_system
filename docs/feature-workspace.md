@@ -1,6 +1,6 @@
 # SEED enhancement workspace
 
-Run setup from the root of the enhancement checkout. The original preparation copied source from `master` at `17a1b4fa89fcaa5ea6b6aa3e2d45eed4097ff62a` into a separate checkout. Its private baseline in `.workspace` records the original Git state and file fingerprints. Clone the feature branch to review it independently. [GitHub review handover](github-review-handover.md)
+Run setup from the root of the enhancement checkout. The original preparation copied source from `master` at `17a1b4fa89fcaa5ea6b6aa3e2d45eed4097ff62a` into a separate checkout. Its private baseline in `.workspace` records the original Git state and file fingerprints. Clone the feature branch to review it independently. [GitHub review handover](GITHUB_REVIEW_HANDOVER.md)
 
 ## Start the local services
 
@@ -57,7 +57,7 @@ For staff installation, keyboard and camera scanning, mobile picking and request
 
 For the Expo Android and iOS clients, device sessions, push setup and native request recovery, see [Native warehouse staff](native-warehouse.md).
 
-- 5 December 2026 — The production-readiness phase replaced dashboard samples with scoped sales data, added **Inventory → Product catalog**, and made starting ledger creation atomic. It added hosted runtime and worker configuration guards and independent live and ready probes. The verified source checkpoint and isolated test logs are in `.workspace/production-readiness`. The database restore rehearsal matched all 96 public tables. See the latest [release evidence](production-readiness-report.md), [feature matrix](feature-completion-matrix.md), and [deployment setup](deployment-guide.md).
+- 5 December 2026 — The production-readiness phase replaced dashboard samples with scoped sales data, added **Inventory → Product catalog**, and made starting ledger creation atomic. It added hosted runtime and worker configuration guards and independent live and ready probes. The verified source checkpoint and isolated test logs are in `.workspace/production-readiness`. The database restore rehearsal matched all 96 public tables. See the latest [release evidence](production-readiness-report.md), [feature matrix](feature-completion-matrix.md), and [deployment setup](DEPLOYMENT_GUIDE.md).
 
 - 5 December 2026 — Added Shopify development-store connections, resumable order polling, exact source amounts, available-stock publishing, and fulfillment and tracking export. The additive migration preserved the SHA-256 row contents of all 16 checked models using their pre-existing columns. Four Shopify contract tests passed with provider-shaped responses and isolated PostgreSQL. The 12 workspace, six channel, five webhook, four external-tab, and local Supabase Auth/Storage checks passed. The production build and Chrome check passed for the Shopify setup guidance, Billing navigation, the fixture channel, and staff denial. Live Shopify verification requires the installed development-store app credentials and store binding. The original Git state and all 188 source and configuration hashes matched.
 

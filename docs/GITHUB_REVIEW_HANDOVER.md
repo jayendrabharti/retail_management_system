@@ -6,15 +6,19 @@
 | --- | --- |
 | Existing repository | [jayendrabharti/retail_management_system](https://github.com/jayendrabharti/retail_management_system) |
 | Verified base | `master` at `17a1b4fa89fcaa5ea6b6aa3e2d45eed4097ff62a` |
-| Review branch | `feature/seed-complete-enhancement` |
-| Implementation commit | `511211313cce66735a4a35ff2ce00e83e055ce87` |
-| Handover commit | `git log -1 --format=%H -- docs/github-review-handover.md` |
+| Review branch | `feature/seed-production-ready` |
+| Existing enhancement commit | `511211313cce66735a4a35ff2ce00e83e055ce87` |
+| Previous review starting point | `686212340d6a6dd44ac137157c061fa89c149f83` |
+| Production-review corrections | `2dc17b56bea2553cddcdebd366d9307a489cbb29` |
+| Current review tip | `git rev-parse feature/seed-production-ready` |
 
-Once the feature branch is published, open the [GitHub comparison](https://github.com/jayendrabharti/retail_management_system/compare/master...feature%2Fseed-complete-enhancement?expand=1) and choose **Create draft pull request**. Use the title below and copy the description from **Overview** through **Reviewer checklist**.
+Once the feature branch is published, open the [GitHub comparison](https://github.com/jayendrabharti/retail_management_system/compare/master...feature%2Fseed-production-ready?expand=1) and choose **Create draft pull request**. Use the title below and copy the description from **Overview** through **Reviewer checklist**.
+
+The review workstation uses Git Credential Manager. Authenticate interactively with `git credential-manager github login --browser --force` using an account with write access to this repository. Publication is confirmed when `git ls-remote origin refs/heads/feature/seed-production-ready` returns the local review tip.
 
 ## Draft pull request title
 
-SEED Retail Management System — Complete Feature Enhancements and Production Readiness
+SEED Retail Management System — Complete Enhancements and Deployment Readiness
 
 ## Overview
 
@@ -47,16 +51,12 @@ This branch extends SEED with warehouse-specific access and fulfillment, documen
 - Adds inventory, billing, analytics, and settings screens and routes. Staff warehouse work uses an installable web station and an Expo client. Customer accounts use a separate portal surface.
 - Adds Prisma transactions and stable operation identifiers for warehouse and commercial writes. A PostgreSQL queue coordinates delivery, retry, and restart across integrations.
 - The final review corrected legacy return approval. It now creates the missing warehouse inventory row for a tracked product, updates existing stock and records the receipt and actor in the same transaction, and avoids stock effects for untracked products. New requests validate quantities and amounts. Existing malformed quantities block approval without changing return status or stock.
+- This review corrected duplicate first-business provisioning during concurrent requests, kept explicit creation available, and stopped returning raw Prisma diagnostics from provisioning. Web startup now checks its expected database and role. Nodemailer is pinned to the maintainer's patched release. [Security audit](SECURITY_AUDIT_REPORT.md)
 - Setup guides now use portable checkout paths. The original checkout fingerprint, unrelated inherited reference notes, credentials, and test artifacts were kept local.
 
 ## Testing
 
-- Web lint, TypeScript, Prisma schema validation, and the production build passed. Lint reported 85 warnings with zero errors. Installed dependency trees passed. Web full, web runtime-only, and mobile npm advisory checks each returned zero findings.
-- All 77 cases across 13 workspace suites passed against a fresh loopback PostgreSQL database and isolated Supabase and Mailpit services. The suites cover authorization, inventory and finance, payment and provider contracts, workers, and warehouse mobile. The added return case reproduced the missing-stock defect before the fix.
-- Chrome on the production build exercised first-business selection, owner feature pages, employee catalog denial, and exact SKU entry at a 390-pixel viewport. The two 14-route HTTP smoke runs verified private download denials and readiness `200` on the complete schema and `503` on a legacy-only schema. Liveness stayed `200` on both.
-- The migration rehearsal applied all 25 migrations, found no Prisma schema drift, preserved the pre-existing columns in 17 populated legacy tables, and verified the restored contents and 96 public tables including migration history. A synthetic pre-existing stock discrepancy was preserved and flagged.
-- Webhook, channel, EDI, and automation worker commands passed isolated one-shot startup. The native push suite covered mocked Expo send and receipt behavior. Live delivery and provider authentication require their own accounts.
-- Mobile TypeScript and Android and iOS Hermes exports passed. The sandboxed export attempts failed in the local Hermes compiler. Both exports passed on the host.
+- All 78 isolated cases across 13 suites passed. The connected workflow reconciles ten units received and shipped, one INR 1,150 receipt, a zero balance, and matching dashboard totals. Build, Chrome, Android and iOS bundle exports, and the 25-migration rehearsal passed. Live delivery and provider authentication require their own accounts. [Commands and per-case results](TEST_RESULTS.md)
 
 ## Security improvements
 
@@ -66,18 +66,18 @@ This branch extends SEED with warehouse-specific access and fulfillment, documen
 
 ## Database changes
 
-The feature adds 19 migrations after the six legacy migrations. They add warehouse and order tables, document snapshots, report tags, integration queues, portal payments, and native device state. The warehouse backfill preserves existing identifiers and flags discrepancies for reconciliation. The final return fix uses the current schema and adds no migration. Back up and rehearse restoration of PostgreSQL, Supabase Auth, Storage, and the integration keyring before any staging cutover. [Database integrity report](database-integrity-report.md)
+The feature adds 19 migrations after the six legacy migrations. They add warehouse and order tables, document snapshots, report tags, integration queues, portal payments, and native device state. The warehouse backfill preserves existing identifiers and flags discrepancies for reconciliation. The return and onboarding fixes use the current schema. Back up and rehearse restoration of PostgreSQL, Supabase Auth, Storage, and the integration keyring before any staging cutover. [Database integrity report](database-integrity-report.md)
 
 ## Remaining limitations
 
 - Provide a dedicated hosted staging database and Supabase project, runtime and worker database roles, HTTPS origins, real mail, off-host backup and restore, monitoring, and representative load tests. Reconcile any opening stock and ledger discrepancies before a cutover.
 - Complete Stripe sandbox settlement, refund and replay checks, the Shopify development-store handshake and writes, live webhook acceptance, and the EDI mapping and certification required for the rollout. WooCommerce and Amazon require separately implemented adapters and verified contracts.
 - Complete physical-device installation, camera and external scanner checks, push delivery, and parcel fit validation. Perform a keyboard and assistive-technology pass for release workflows.
-- Existing lint warnings, ESLint plugin peer ranges, and a `pg` warning about concurrent queries on one client remain. The workspace runner completed with zero test failures. [Known limitations](known-limitations.md)
+- Existing lint warnings, ESLint plugin peer ranges, and a `pg` warning about concurrent queries on one client remain. The workspace runner completed with zero test failures. [Known limitations](KNOWN_LIMITATIONS.md)
 
 ## Deployment notes
 
-Keep the pull request draft while release gates remain open. Use `.env.deployment.example` with environment-specific secret injection. Verify the deployment database marker, TLS settings, role grants, and runtime configuration before startup. Host workers under supervision with alerts on queue age, retries, stopped workers, and readiness. Back up and pause stock writers, checkout, and outbound workers for the reviewed migration window. Resume workers individually after reconciliation. [Deployment guide](deployment-guide.md)
+Keep the pull request draft while release gates remain open. Use `.env.deployment.example` with environment-specific secret injection. Verify the deployment database marker, TLS settings, role grants, and runtime configuration before startup. Host workers under supervision with alerts on queue age, retries, stopped workers, and readiness. Back up and pause stock writers, checkout, and outbound workers for the reviewed migration window. Resume workers individually after reconciliation. [Deployment guide](DEPLOYMENT_GUIDE.md)
 
 ## Reviewer checklist
 
@@ -113,7 +113,7 @@ In a second terminal, run `node scripts/readiness-http.cjs http://127.0.0.1:3000
 
 ## Worker startup
 
-Run `npm.cmd run worker:webhooks`, `npm.cmd run worker:channels`, and `npm.cmd run worker:automations` as separate processes for the workflows in scope. Run `npm.cmd run worker:edi` with `SEED_EDI_TEST_ENABLED=1` only against the local fixture mailbox. The optional `npm.cmd run worker:native-push` requires an Expo project ID and access token. The native test suite uses provider-shaped send and receipt responses. Verify the hosted startup prerequisites and approved destination for each enabled worker. [Worker configuration](deployment-guide.md#worker-and-provider-setup)
+Run `npm.cmd run worker:webhooks`, `npm.cmd run worker:channels`, and `npm.cmd run worker:automations` as separate processes for the workflows in scope. Run `npm.cmd run worker:edi` with `SEED_EDI_TEST_ENABLED=1` only against the local fixture mailbox. The optional `npm.cmd run worker:native-push` requires an Expo project ID and access token. The native test suite uses provider-shaped send and receipt responses. Verify the hosted startup prerequisites and approved destination for each enabled worker. [Worker configuration](DEPLOYMENT_GUIDE.md#worker-and-provider-setup)
 
 ## Readiness decision
 
