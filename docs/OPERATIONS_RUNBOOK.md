@@ -20,6 +20,8 @@ Use the procedures below after a release owner approves staging. Identify the en
 
 For a failed job, inspect its business, operation ID and status. Check whether the external provider applied the change before retrying. Restart a stopped worker under supervision and inspect expired leases. Use the supported retry path with the original operation ID. Confirm stock and ledger state before reopening affected operations. [Integration and worker configuration](DEPLOYMENT_GUIDE.md#worker-and-provider-setup)
 
+When a legacy manual payment or journal reports an interrupted submission, compare the document balance, transaction history, and source reference before making another entry. The legacy manual entry paths can record a second payment or journal if the first one committed. Record duplicate corrections using the approved finance procedure. [Known limitations](KNOWN_LIMITATIONS.md)
+
 ## Backups, restore, and cutover
 
 1. Back up PostgreSQL with the approved provider snapshot or `pg_dump`, and export or snapshot Supabase Auth, Storage, and the credential keyring using the approved platform procedure. Record the timestamp, environment, expected migration count, row counts and checksums. Secure access and retain an off-host copy.

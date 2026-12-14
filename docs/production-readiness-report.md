@@ -1,5 +1,9 @@
 # SEED production-readiness review
 
+## 14–15 December 2026 follow-up
+
+The local review branch is ready for code review. **NOT APPROVED FOR DEPLOYMENT.** The current pass scoped payment terms and journal sources, serialized manual postings, upgraded Nodemailer to 10.6.7, and broadened the fixture tests in CI. All 80 isolated cases passed, along with the production build, browser checks, mobile exports and migration restore rehearsal. Hosted staging remains unverified. Pilot and production depend on hosted recovery, opening balances, and the provider and device checks in the rollout scope. [Test results](TEST_RESULTS.md) · [Review handover](GITHUB_REVIEW_HANDOVER.md) · [Release gates](PRE_DEPLOYMENT_CHECKLIST.md)
+
 ## 13 December 2026 production branch review
 
 The review corrected first-business provisioning, upgraded Nodemailer to the maintainer's patched release, and added web runtime database identity checks. All 78 isolated cases passed. The current feature, deployment, and handover documents record the verified scope and the remaining rollout gates. **NOT APPROVED FOR DEPLOYMENT.** [Test results](TEST_RESULTS.md) · [Review handover](GITHUB_REVIEW_HANDOVER.md) · [Release gates](PRE_DEPLOYMENT_CHECKLIST.md)

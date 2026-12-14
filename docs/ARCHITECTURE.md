@@ -29,7 +29,7 @@ flowchart LR
 
 ## Transaction boundaries
 
-Stock-changing workflows serialize on the relevant business and write inventory, movements, and operation state together. Warehouse orders reserve available stock before shipping. A supplier dispatch records a separate fulfillment result. Finance writes use scoped document balances, posted entries, and replay identifiers. Invoice issuance stores an immutable document snapshot. Worker calls happen through durable jobs so network failure can be retried independently of stock and ledger commits.
+Stock-changing workflows serialize on the relevant business and write inventory, movements, and operation state together. Warehouse orders reserve available stock before shipping. A supplier dispatch records a separate fulfillment result. Finance writes use scoped document balances and posted entries. Manual journals use the same business lock and require scoped source records. The current warehouse and portal payment paths also use replay identifiers. Invoice issuance stores an immutable document snapshot. Worker calls happen through durable jobs so network failure can be retried independently of stock and ledger commits.
 
 ## Deployment boundary
 

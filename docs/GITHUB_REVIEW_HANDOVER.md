@@ -1,20 +1,21 @@
 # SEED GitHub review handover
 
-**NOT APPROVED FOR DEPLOYMENT.** Prepared on 13 December 2026 for partner code review.
+**NOT APPROVED FOR DEPLOYMENT.** Updated for partner review on 15 December 2026.
 
 | Git reference | Value |
 | --- | --- |
 | Existing repository | [jayendrabharti/retail_management_system](https://github.com/jayendrabharti/retail_management_system) |
 | Verified base | `master` at `17a1b4fa89fcaa5ea6b6aa3e2d45eed4097ff62a` |
-| Review branch | `feature/seed-production-ready` |
+| Review branch | `feature/seed-production-ready-v2` |
 | Existing enhancement commit | `511211313cce66735a4a35ff2ce00e83e055ce87` |
 | Previous review starting point | `686212340d6a6dd44ac137157c061fa89c149f83` |
 | Production-review corrections | `2dc17b56bea2553cddcdebd366d9307a489cbb29` |
-| Current review tip | `git rev-parse feature/seed-production-ready` |
+| Previous readiness branch | `7a8637f464cd72794a6b50077d624bd196627151` |
+| Current review tip | `git rev-parse feature/seed-production-ready-v2` |
 
-Once the feature branch is published, open the [GitHub comparison](https://github.com/jayendrabharti/retail_management_system/compare/master...feature%2Fseed-production-ready?expand=1) and choose **Create draft pull request**. Use the title below and copy the description from **Overview** through **Reviewer checklist**.
+After the branch is published, open the [GitHub comparison](https://github.com/jayendrabharti/retail_management_system/compare/master...feature%2Fseed-production-ready-v2?expand=1) and choose **Create draft pull request**. Use the title below and copy the description from **Overview** through **Reviewer checklist**.
 
-The review workstation uses Git Credential Manager. Authenticate interactively with `git credential-manager github login --browser --force` using an account with write access to this repository. Publication is confirmed when `git ls-remote origin refs/heads/feature/seed-production-ready` returns the local review tip.
+Authenticate with a GitHub account that has repository write access. In PowerShell, run `git credential-manager github login --browser`. Publish with `git push -u origin feature/seed-production-ready-v2`. Publication is confirmed when `git ls-remote origin refs/heads/feature/seed-production-ready-v2` returns the local tip. For local review, run `git diff origin/master...feature/seed-production-ready-v2` and inspect `prisma/migrations/` and `prisma/schema.prisma`.
 
 ## Draft pull request title
 
@@ -51,18 +52,19 @@ This branch extends SEED with warehouse-specific access and fulfillment, documen
 - Adds inventory, billing, analytics, and settings screens and routes. Staff warehouse work uses an installable web station and an Expo client. Customer accounts use a separate portal surface.
 - Adds Prisma transactions and stable operation identifiers for warehouse and commercial writes. A PostgreSQL queue coordinates delivery, retry, and restart across integrations.
 - The final review corrected legacy return approval. It now creates the missing warehouse inventory row for a tracked product, updates existing stock and records the receipt and actor in the same transaction, and avoids stock effects for untracked products. New requests validate quantities and amounts. Existing malformed quantities block approval without changing return status or stock.
-- This review corrected duplicate first-business provisioning during concurrent requests, kept explicit creation available, and stopped returning raw Prisma diagnostics from provisioning. Web startup now checks its expected database and role. Nodemailer is pinned to the maintainer's patched release. [Security audit](SECURITY_AUDIT_REPORT.md)
+- Earlier corrections made first-business provisioning atomic and verify the web startup database and role. The December 14–15 pass scoped payment terms and journal source records to the active business, serialized manual journal posts, and patched Nodemailer to 10.6.7. [Security audit](SECURITY_AUDIT_REPORT.md)
+- GitHub Actions now exercises the database and provider fixture suites that run without the local Auth stack. Full local coverage includes the Auth, Mailpit and webhook receiver checks. [Test results](TEST_RESULTS.md)
 - Setup guides now use portable checkout paths. The original checkout fingerprint, unrelated inherited reference notes, credentials, and test artifacts were kept local.
 
 ## Testing
 
-- All 78 isolated cases across 13 suites passed. The connected workflow reconciles ten units received and shipped, one INR 1,150 receipt, a zero balance, and matching dashboard totals. Build, Chrome, Android and iOS bundle exports, and the 25-migration rehearsal passed. Live delivery and provider authentication require their own accounts. [Commands and per-case results](TEST_RESULTS.md)
+- All 80 isolated cases across 13 suites passed. The connected workflow reconciles ten warehouse units received and shipped, a separate INR 60 supplier payable, one INR 1,150 receipt, a zero customer balance, and matching dashboard totals. Build, Chrome, Android and iOS bundle exports, and the 25-migration rehearsal passed. Live delivery and provider authentication require dedicated test accounts. [Commands and per-case results](TEST_RESULTS.md)
 
 ## Security improvements
 
 - Business and warehouse grants are checked before scoped reads and writes. The workspace tests cover denied foreign IDs, privilege changes, private downloads, employee permissions, and scoped customer and native device access.
 - Auth changes require provider confirmation. Integration credentials are scoped and encrypted, webhook requests are signed and validated, fixture endpoints are gated to isolated services, and sensitive file responses use private no-store caching.
-- The staged tree and upstream source history were checked for credential patterns, values from local configuration, unwanted paths, and oversized files. The large generated binary objects present in upstream history already predate this branch. The staged tree contains no build artifacts or private environment files.
+- Checked the proposed branch history for credential patterns, values from local configuration, unwanted paths, and oversized additions. The review source excludes local environment files and build artifacts.
 
 ## Database changes
 
@@ -86,6 +88,8 @@ Keep the pull request draft while release gates remain open. Use `.env.deploymen
 - [ ] Walk through owner and employee access, partial receiving, mixed dropship, package dispatch, document downloads, return stock reconciliation, and payment replay.
 - [ ] Review credential redaction and rotation, integration-job idempotency, portal revocation, and device-session revocation.
 - [ ] Record provider and device prerequisites for the agreed staging scope. Keep deployment blocked until hosted checks, recovery, and pilot sign-off are complete.
+
+On GitHub, open **Files changed** and choose **Review changes** to comment, approve or request changes when repository permissions allow. Keep the PR in draft during the agreed review. Record the deployment decision independently.
 
 ## Local setup and startup
 

@@ -1,5 +1,17 @@
 # SEED security audit
 
+## 14–15 December 2026 review
+
+| Finding | Correction and evidence |
+| --- | --- |
+| The maintainer identified a recipient parsing discrepancy affecting the previous Nodemailer pin. | Updated the web manifest and lockfile to 10.6.7. The full web, runtime-only web and mobile npm audits returned zero findings. The upstream advisory identified the update independently of the registry audit. SEED uses this transport for local Mailpit delivery. [Nodemailer advisory](https://github.com/nodemailer/nodemailer/security/advisories/GHSA-7j7x-qp4q-rwj3) |
+| Legacy sale and purchase edits accepted payment terms without verifying their business. The server-only payment-term administration helpers also relied on record IDs alone for some operations. | Validate new term assignments against the active business, require business administration for term changes, and keep referenced terms when retiring them. The fresh local suite checks assignment and preservation through retirement. |
+| One manual ledger action accepted related party and expense IDs without checking their business. Manual journal amounts also lacked consistent cent precision and posting order. | Both entry points now check all source ownership, verify active same-business accounts, validate the amount and post under the business lock. Ledger list, detail and activity totals scope related records. The regression reconciles concurrent postings into exact debit and credit balances. |
+
+Reviewed vendor advisory pages for the web framework, React, Prisma and Supabase JS/SSR alongside the lockfile audit. Hosted Supabase Auth and Storage versions, externally configured grants and payload retention still need staging review. [Next.js advisories](https://github.com/vercel/next.js/security/advisories) · [React advisories](https://github.com/react/react/security/advisories) · [Prisma advisories](https://github.com/prisma/orm/security/advisories) · [Supabase Auth advisories](https://github.com/supabase/auth/security/advisories) · [Supabase JS advisories](https://github.com/supabase/supabase-js/security/advisories) · [Supabase SSR advisories](https://github.com/supabase/ssr/security/advisories)
+
+Older transaction rows and payment-term links remain available for authorized reconciliation. Keep the dormant server-only helpers out of publicly callable routes until they have endpoint authorization and acceptance coverage. [Known limitations](KNOWN_LIMITATIONS.md) · [Test results](TEST_RESULTS.md)
+
 ## Production branch review on 13 December 2026
 
 - The current Nodemailer advisory includes the previous `10.6.3` pin. Upgraded and locked `10.6.5`, the maintainer's first patched version. SEED's current mail transport sends plain-text fixture messages over loopback. The local webhook and automation suite covers Mailpit after the patch. [Nodemailer advisory](https://github.com/nodemailer/nodemailer/security/advisories/GHSA-qmf5-h269-h7pm)

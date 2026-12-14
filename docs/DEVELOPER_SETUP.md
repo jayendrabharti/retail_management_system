@@ -39,4 +39,6 @@ npx.cmd --no-install prisma validate
 
 Use `npm.cmd start -- --hostname 127.0.0.1` for the release-style local preview and probe it with `node scripts/readiness-http.cjs http://127.0.0.1:3000`. From `mobile/`, run `npm.cmd ci`, `npm.cmd run typecheck`, `npm.cmd run export:android`, and `npm.cmd run export:ios`. Signed device installation uses a development build and separate credentials. [Test results](TEST_RESULTS.md) · [Native setup](native-warehouse.md)
 
+GitHub Actions provisions PostgreSQL and runs the suites that can use database and provider fixtures without Supabase Auth or Mailpit. Use the full workspace command above to verify the Auth, Storage, native enrollment and delivery scenarios. [Workflow](../.github/workflows/workspace-checks.yml)
+
 Stop the app with Ctrl+C. Stop this checkout's isolated services with `npx.cmd --yes supabase@3.4.0 stop --project-id seed-retail-enhancement` and `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-workspace-db.ps1 -Stop`. The script keeps the isolated data for later testing.

@@ -1,6 +1,6 @@
 # Staging and deployment preparation
 
-This guide is for a future authorized deployment. This phase used local services only. Start with staging, synthetic data, a dedicated Supabase project, a dedicated PostgreSQL database, and provider test accounts. [Readiness decision](production-readiness-report.md)
+**NOT APPROVED FOR DEPLOYMENT.** This review used isolated local services. Start with staging, synthetic data, a dedicated Supabase project, a dedicated PostgreSQL database, and provider test accounts. Record the hosted acceptance checks before moving to a pilot. [Readiness decision](production-readiness-report.md) · [Release gates](PRE_DEPLOYMENT_CHECKLIST.md)
 
 ## Build and start
 

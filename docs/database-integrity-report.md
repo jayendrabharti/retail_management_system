@@ -1,5 +1,12 @@
 # SEED database integrity
 
+## 14–15 December 2026 reconciliation
+
+- The new PostgreSQL 17 review container applied all 25 migrations on empty and populated synthetic legacy databases. Repeat deployment found zero pending migrations and the schema diff was empty. The upgrade preserved the 17 populated legacy tables. The restore reproduced 96 public tables, with row fingerprints matching the source.
+- Legacy stock reconciled to 27 on hand, 7 reserved, 19 available, zero order reservations and five stock movements. The intentional one-unit discrepancy was preserved and flagged for reconciliation.
+- The connected workflow verified ten warehouse units received and dispatched, with one INR 60.00 supplier payable independent of warehouse stock. The Stripe fixture recorded one INR 1,150.00 customer payment, closed the invoice balance and matched the dashboard. The new journal regression verified INR 8.14 and INR 3.07 posted concurrently, producing paired INR 11.21 balances.
+- This pass used the existing Prisma schema and migration history. Hosted grants, backup restoration of Auth, Storage and the keyring, and reconciliation of actual merchant balances remain release gates. [Verification commands](TEST_RESULTS.md) · [Deployment checklist](PRE_DEPLOYMENT_CHECKLIST.md)
+
 ## 11 December 2026 reconciliation
 
 - Recorded the pre-change isolated database state on PostgreSQL 17.6. All **25** successfully applied declarations matched the raw migration-file SHA-256 digests. There were zero pending migrations and one historical rolled-back attempt. No migration source changed in this pass.

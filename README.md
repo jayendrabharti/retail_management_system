@@ -2,7 +2,7 @@
 
 SEED manages stock, purchasing, fulfillment, billing, and customer access for multiple retail businesses. Staff work in the web app, warehouse PWA, or Expo client. Customers use a separate portal to view published invoices, shipments, and payments.
 
-**Release status:** Prepared for partner review. **NOT APPROVED FOR DEPLOYMENT.** Check the rollout gates and provider requirements before planning staging. [Pre-deployment checklist](docs/PRE_DEPLOYMENT_CHECKLIST.md)
+**Release status: NOT APPROVED FOR DEPLOYMENT.** The isolated review passed 80 tests, the production build, and a legacy migration and restore rehearsal. Hosted staging and provider acceptance remain open. [Test results](docs/TEST_RESULTS.md) · [Pre-deployment checklist](docs/PRE_DEPLOYMENT_CHECKLIST.md)
 
 ## What you can do
 

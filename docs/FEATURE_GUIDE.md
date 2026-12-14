@@ -1,5 +1,7 @@
 # SEED feature guide
 
+The December 14–15 review exercised all 17 areas through local screens, PostgreSQL workflows, or provider contracts. Use the remaining-acceptance column to determine which parts of a planned rollout need hosted services or hardware. [Per-case verification](TEST_RESULTS.md)
+
 | Feature | Where to use it and how to configure it | Status and remaining acceptance |
 | --- | --- | --- |
 | 1. Warehouse restrictions | **Inventory**. Create warehouses and assign View, Receive, Pack, or Transfer to active staff. Verify reports and downloads with both allowed and denied accounts. | Scope, transfer, export, and denial covered locally. Validate hosted roles and storage. |
