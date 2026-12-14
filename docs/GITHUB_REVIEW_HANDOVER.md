@@ -6,22 +6,24 @@
 | --- | --- |
 | Existing repository | [jayendrabharti/retail_management_system](https://github.com/jayendrabharti/retail_management_system) |
 | Verified base | `master` at `17a1b4fa89fcaa5ea6b6aa3e2d45eed4097ff62a` |
-| Review branch | `feature/seed-production-ready-v2` |
+| Review branch | `feature/seed-complete-enhancements` |
 | Existing enhancement commit | `511211313cce66735a4a35ff2ce00e83e055ce87` |
 | Previous review starting point | `686212340d6a6dd44ac137157c061fa89c149f83` |
 | Production-review corrections | `2dc17b56bea2553cddcdebd366d9307a489cbb29` |
 | Previous readiness branch | `7a8637f464cd72794a6b50077d624bd196627151` |
-| Current review tip | `git rev-parse feature/seed-production-ready-v2` |
+| Current review tip | `git rev-parse feature/seed-complete-enhancements` |
 
-After the branch is published, open the [GitHub comparison](https://github.com/jayendrabharti/retail_management_system/compare/master...feature%2Fseed-production-ready-v2?expand=1) and choose **Create draft pull request**. Use the title below and copy the description from **Overview** through **Reviewer checklist**.
+After the branch is published, open the [GitHub comparison](https://github.com/jayendrabharti/retail_management_system/compare/master...feature%2Fseed-complete-enhancements?expand=1) and choose **Create draft pull request**. Use the title below and copy the description from **Overview** through **Reviewer checklist**.
 
-Authenticate with a GitHub account that has repository write access. In PowerShell, run `git credential-manager github login --browser`. Publish with `git push -u origin feature/seed-production-ready-v2`. Publication is confirmed when `git ls-remote origin refs/heads/feature/seed-production-ready-v2` returns the local tip. For local review, run `git diff origin/master...feature/seed-production-ready-v2` and inspect `prisma/migrations/` and `prisma/schema.prisma`.
+Authenticate with a GitHub account that has repository write access. In PowerShell, run `git credential-manager github login --browser`. Publish with `git push -u origin feature/seed-complete-enhancements`. Publication is confirmed when `git ls-remote origin refs/heads/feature/seed-complete-enhancements` returns the local tip. For local review, run `git diff origin/master...feature/seed-complete-enhancements` and inspect `prisma/migrations/` and `prisma/schema.prisma`.
 
 ## Draft pull request title
 
-SEED Retail Management System — Complete Enhancements and Deployment Readiness
+SEED Retail Management System — Complete Enhancements and Team Handover
 
 ## Overview
+
+The current handover includes the [team guide](TEAM_HANDOVER.md), [fresh QA results](QA_REPORT.md), and [downloadable documentation package](../handover/SEED_Team_Documentation_Package.zip).
 
 This branch extends SEED with warehouse-specific access and fulfillment, document issuance, reporting, integration queues, a customer portal, and dedicated mobile workflows. It builds on the existing `master` history. This is a draft for code review. Hosted acceptance, pilot, and production approval are pending.
 
@@ -117,7 +119,7 @@ In a second terminal, run `node scripts/readiness-http.cjs http://127.0.0.1:3000
 
 ## Worker startup
 
-Run `npm.cmd run worker:webhooks`, `npm.cmd run worker:channels`, and `npm.cmd run worker:automations` as separate processes for the workflows in scope. Run `npm.cmd run worker:edi` with `SEED_EDI_TEST_ENABLED=1` only against the local fixture mailbox. The optional `npm.cmd run worker:native-push` requires an Expo project ID and access token. The native test suite uses provider-shaped send and receipt responses. Verify the hosted startup prerequisites and approved destination for each enabled worker. [Worker configuration](DEPLOYMENT_GUIDE.md#worker-and-provider-setup)
+Run `npm.cmd run worker:webhooks`, `npm.cmd run worker:channels`, and `npm.cmd run worker:automations` as separate processes for the workflows in scope. Run `npm.cmd run worker:edi` with `SEED_EDI_TEST_ENABLED=1` only against the local fixture mailbox. The optional `npm.cmd run worker:native-push` requires an Expo project ID and access token. The native test suite uses provider-shaped send and receipt responses. Verify the hosted startup prerequisites and approved destination for each enabled worker. [Worker configuration](DEPLOYMENT_GUIDE.md#6-start-only-the-agreed-workers-and-providers)
 
 ## Readiness decision
 

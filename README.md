@@ -32,11 +32,14 @@ Open http://127.0.0.1:3000/login. Use synthetic records and the local test accou
 
 ## Documentation
 
+Use the [documentation index](docs/README.md) or download the [team PDF and DOCX package](handover/SEED_Team_Documentation_Package.zip).
+
 | Read | For |
 | --- | --- |
-| [Project overview](docs/PROJECT_OVERVIEW.md) | How the business workflows fit together |
-| [Architecture](docs/ARCHITECTURE.md) and [feature guide](docs/FEATURE_GUIDE.md) | Modules, ownership, and all 17 feature areas |
-| [Developer setup](docs/DEVELOPER_SETUP.md) and [test results](docs/TEST_RESULTS.md) | Reproducing the isolated checks |
-| [Deployment guide](docs/DEPLOYMENT_GUIDE.md) and [operations runbook](docs/OPERATIONS_RUNBOOK.md) | Future staging, worker configuration, backup, and recovery |
+| [Project overview](docs/PROJECT_OVERVIEW.md) and [project status](docs/PROJECT_STATUS.md) | Business roles, workflows and current scope |
+| [Technical architecture](docs/TECHNICAL_ARCHITECTURE.md) and [feature guide](docs/FEATURE_GUIDE.md) | System, data and usage across all 17 feature areas |
+| [Developer setup](docs/DEVELOPER_SETUP.md) and [QA report](docs/QA_REPORT.md) | Reproducing the isolated checks |
+| [Deployment guide](docs/DEPLOYMENT_GUIDE.md) and [environment reference](docs/ENVIRONMENT_REFERENCE.md) | Hosting, service configuration and secret injection |
+| [Remaining deployment tasks](docs/REMAINING_DEPLOYMENT_TASKS.md) and [operations runbook](docs/OPERATIONS_RUNBOOK.md) | Owners, approvals, operations and recovery |
+| [Team handover](docs/TEAM_HANDOVER.md) and [GitHub review handover](docs/GITHUB_REVIEW_HANDOVER.md) | Partner review, setup and feedback |
 | [Security audit](docs/SECURITY_AUDIT_REPORT.md) and [known limitations](docs/KNOWN_LIMITATIONS.md) | Findings and external release gates |
-| [Pre-deployment checklist](docs/PRE_DEPLOYMENT_CHECKLIST.md) and [GitHub review handover](docs/GITHUB_REVIEW_HANDOVER.md) | Partner review and approval steps |

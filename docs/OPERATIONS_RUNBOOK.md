@@ -1,30 +1,40 @@
-# SEED operations runbook
+# SEED operations and maintenance
 
-Use the procedures below after a release owner approves staging. Identify the environment and the last deployed commit before taking action. [Deployment guide](DEPLOYMENT_GUIDE.md)
+This guide applies to an approved isolated or hosted environment. Confirm the environment, active Git SHA and responsible operator before intervening. [Deployment guide](DEPLOYMENT_GUIDE.md)
 
-## Monitor
+## Start, monitor and restart
 
-- Probe `GET /api/health/live` for a responsive process and `GET /api/health/ready` for bounded database reads. An ongoing mismatch means the web process is running and its database is unavailable or lacks expected tables or permissions. Check migration status, role grants, and database pool health before admitting traffic.
-- Monitor request latency and error rate, web and worker restarts, active database connections, the age and count of due jobs, stalled leases, repeated failures, backup age, and restore verification. Create alerts with an assigned responder and a way to identify the affected environment. Log identifiers and redacted error codes. Keep customer records, provider responses, and secrets out of logging targets.
-- Use separate end-to-end staging probes for Auth verification, stock or dispatch, mail, payment, and scoped private downloads. Health routes verify process and database availability.
-
-## Workers and schedules
-
-| Process | Start | Operations |
+| Process | Supported start | Routine observation |
 | --- | --- | --- |
-| Webhooks | `npm run worker:webhooks` | Check signing keys, endpoint connectivity, attempts, and delivery history before replay. |
-| Channels | `npm run worker:channels` | Confirm the active store binding and compare channels, stock publication, and shipment state. |
-| Automation | `npm run worker:automations` | Keep the process supervised. It enqueues due scheduled rules internally. Check next occurrence, queue delay, and dedupe before replay. |
-| EDI | `npm run worker:edi` | The local command uses the fixture mailbox. Partner transport and certification are required for hosted use. |
-| Native push | `npm run worker:native-push` | Verify project and device state, delivery, and receipt polling with an approved Expo project and signed builds. |
+| Web, hosted | `npm run start:deployment` | Confirm guarded database identity and health checks before admitting traffic. |
+| Web, local | `npm run dev:workspace` | Verify the isolated database and Auth settings before running development fixtures. |
+| Webhooks | `npm run worker:webhooks` | Inspect destination, signing credentials and attempts. |
+| Channels | `npm run worker:channels` | Compare mapping and publication status against provider state. |
+| Automation | `npm run worker:automations` | Inspect due occurrences, timezone, lease age and authorized action results. |
+| EDI | `npm run worker:edi` | The current fixture transport is limited to isolated tests. A real provider needs certification. |
+| Native push | `npm run worker:native-push` | Verify project credentials, delivery receipts and revoked device handling. |
 
-For a failed job, inspect its business, operation ID and status. Check whether the external provider applied the change before retrying. Restart a stopped worker under supervision and inspect expired leases. Use the supported retry path with the original operation ID. Confirm stock and ledger state before reopening affected operations. [Integration and worker configuration](DEPLOYMENT_GUIDE.md#worker-and-provider-setup)
+Probe `GET /api/health/live` and `GET /api/health/ready`. Inspect pool usage, connection errors, missing migrations or read grants when readiness fails. Use supervised restarts and alert on web errors, worker exits, oldest due jobs, retries, stale leases and backup age. Auth, provider delivery and payment acceptance need separate end-to-end probes. Store redacted correlation IDs and errors. Exclude customer content, access tokens, signing secrets and provider payload details from shared logs.
 
-When a legacy manual payment or journal reports an interrupted submission, compare the document balance, transaction history, and source reference before making another entry. The legacy manual entry paths can record a second payment or journal if the first one committed. Record duplicate corrections using the approved finance procedure. [Known limitations](KNOWN_LIMITATIONS.md)
+## Handle failed and uncertain work
 
-## Backups, restore, and cutover
+1. Identify business, warehouse, operation ID, event ID and attempt history.
+2. Confirm whether the service actually committed the operation before submitting a retry. Inspect persisted queue state and reconcile the provider record.
+3. Resume the relevant worker under supervision. Use the supported replay operation with the original stable ID. Check reconciliation after the lease is recovered.
+4. For an interrupted legacy manual payment or journal, compare the document balance, transaction history and source reference before another entry. Use approved finance corrections for duplicates.
+5. On a payment incident, pause new checkout creation. Preserve signed callbacks and provider references for reconciliation. For an outbound integration incident, pause the affected subscription or worker and preserve queue history.
 
-1. Back up PostgreSQL with the approved provider snapshot or `pg_dump`, and export or snapshot Supabase Auth, Storage, and the credential keyring using the approved platform procedure. Record the timestamp, environment, expected migration count, row counts and checksums. Secure access and retain an off-host copy.
-2. Restore into a newly provisioned isolated database and dedicated Auth and Storage projects. Use staging credentials from the approved secret store. Verify restore with migration history, counts and hashes, representative inventory, balances, document access, and integration binding checks. The isolated rehearsal command is `node scripts/readiness-migrations.cjs --backup`.
-3. Before an approved cutover, pause traffic that writes stock, customer checkout, and outbound workers. Reconcile outstanding provider operations and take a final backup. Run migrations only against the explicitly identified migration connection, verify readiness, and resume individual workers and traffic after reconciliation.
-4. For a failed migration or bad release, keep writes paused, preserve event and provider history, and inspect migration status. Roll back the application using a known compatible artifact. Restore into a separate target when recovery requires a database restore. Reconcile operations recorded after the backup before routing traffic. [Recovery rehearsal evidence](database-integrity-report.md)
+## Reconcile inventory and money
+
+Use Inventory, Orders and Packing for movements, allocations and shipment state. Confirm on-hand counts against movements and reservations against open order lines by warehouse. Use the isolated-only `npm run warehouse:audit` for local backfill flags. Check a supplier dispatch separately, because its payable is not a warehouse stock movement. Compare issued invoices, sales and purchase balances, payment records, clearing accounts and provider events. Record any discrepancy with the affected source IDs and approved remediation. Preserve historical stock and money records.
+
+## Back up and restore
+
+1. Record the release SHA, timestamp, migration count and intended recovery point. Back up PostgreSQL via the platform snapshot or `pg_dump`, plus Supabase Auth, Storage, and the credential keyring under approved access rules. Retain an off-host copy.
+2. Restore to a fresh isolated target. Verify private access and reasonable account role grants as well as schema, inventory, ledger and provider ID fingerprints. Run `node scripts/readiness-migrations.cjs --backup` only against the guarded local database to reproduce the PostgreSQL rehearsal.
+3. For a bad release, pause affected writes, compare application and schema compatibility, and choose the compatible prior artifact or a reviewed forward fix. A code rollback leaves database migrations applied. When restoration is required, reconcile operations after the backup before rerouting traffic.
+4. Before reopening, verify web and workers independently, compare external state, then re-enable enabled processes individually and monitor the backlog.
+
+## Rotate secrets and update releases
+
+Record ownership and expiration for database credentials, provider credentials, the connection keyring and receiver signing keys. Verify new credentials while retaining access to required previous vault keys. Test encrypted binding and recovery before retiring anything. For new versions repeat lockfile audits, schema checks, tests, backup rehearsal and staged acceptance. Document newly discovered risks and assign an owner before releasing. [Deployment tasks](REMAINING_DEPLOYMENT_TASKS.md) · [Environment reference](ENVIRONMENT_REFERENCE.md)

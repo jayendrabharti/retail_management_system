@@ -1,51 +1,92 @@
-# Staging and deployment preparation
+# SEED deployment guide
 
-**NOT APPROVED FOR DEPLOYMENT.** This review used isolated local services. Start with staging, synthetic data, a dedicated Supabase project, a dedicated PostgreSQL database, and provider test accounts. Record the hosted acceptance checks before moving to a pilot. [Readiness decision](production-readiness-report.md) · [Release gates](PRE_DEPLOYMENT_CHECKLIST.md)
+**NOT APPROVED FOR DEPLOYMENT.** This manual describes the intended staging and production procedure. Hosting selection and hosted acceptance remain open. Start with dedicated staging services, synthetic data and provider test accounts. [Release gates](REMAINING_DEPLOYMENT_TASKS.md)
 
-## Build and start
+## 1. Choose and provision the platform
 
-1. Select hosting that can run the Next.js web process and supervised workers with separate credentials and network policies. The local checks used Node 22.19.0, npm 11.4.2, and Next.js 16.5.0 with webpack. Install Chromium on the web host if PDF downloads will be enabled. Keep staging and production on dedicated databases and Supabase projects.
-2. Inject the settings in [the deployment environment example](../.env.deployment.example) with the hosting provider’s environment and secret settings. Keep the local `.env` and every test phone configuration in the enhancement workspace. Set `SEED_DEPLOYMENT_ENV` explicitly. Use the staging Supabase URL and its public project key at build and runtime. HTTPS origins must be canonical and match the trust boundaries for staff and the customer portal.
-3. Configure PostgreSQL TLS with `sslmode=verify-full` and the hosting CA. Grant the web runtime and worker roles only the required operations. Give the migration role schema privileges during the approved window. Set the web `DATABASE_URL` to the runtime connection and `DIRECT_URL` to the migration connection. Set `SEED_WEB_DATABASE_NAME` and `SEED_WEB_DATABASE_ROLE` from the independently approved runtime destination. Use dedicated credentials for workers. Have the database administrator set `seed.deployment` at database level to the intended mode. Confirm the setting through both runtime and migration connections before applying migrations. [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres)
-4. Set the Supabase Site URL and allow-list exact `/auth/callback` and `/portal/auth` URLs. Enable **Confirm email** and **Secure email change**. Configure sandbox SMTP and SMS. Verify storage bucket names, accepted MIME types, and row-level write policies for owner-scoped images. Keep private bills and export files behind SEED’s authenticated routes. Verify forwarded HTTPS headers, cookies and cache settings at the reverse proxy. [Supabase redirect configuration](https://supabase.com/docs/guides/auth/redirect-urls)
+Select a platform that can run a long-lived Next.js process plus independently supervised workers, with predictable PostgreSQL connections, health probes, HTTPS, outbound network rules and secret injection. Use Node.js 22.19 or later in the 22 series and the repository lockfile. Provision separate PostgreSQL databases and Supabase projects for staging and production. The review used PostgreSQL 17. The platform must also support backup restore to an isolated target, log retention, alert ownership and runtime rollback to a previous artifact.
 
-From the configured deployment checkout, using the review-approved artifact and environment:
+| Component | Service responsibility |
+| --- | --- |
+| Next.js web | Serve authenticated web, portal, native APIs, health endpoints and private downloads. Install Chromium when document PDFs are enabled. |
+| PostgreSQL and Prisma | Persist tenant, warehouse, finance and queue state. Provide separate login roles for web, workers and migration. |
+| Supabase | Staff Auth, verified customer flows and Storage for approved public images. Provision hosted SMS and SMTP, exact redirect URLs and bucket policies. |
+| Workers and schedules | Run as supervised processes. Automation polls due schedules in the business timezone. Webhooks, channels and native push use PostgreSQL job state. |
+| External providers | Use dedicated test credentials for enabled features. Approve network destinations and webhooks. Set payment creation to disabled until sandbox acceptance. |
+| Edge and operations | Canonical DNS and TLS, private cache behavior, request limits on public endpoints, metrics, alerts and off-host validated backups. |
 
-```powershell
-npm.cmd ci --include=dev
-npm.cmd run deploy:verify
-npx.cmd --no-install prisma validate
-npm.cmd run typecheck
-npm.cmd run lint
-npm.cmd run build
-# Run only at an approved deployment window against the named deployment database.
-npx.cmd --no-install prisma migrate status
-npx.cmd --no-install prisma migrate deploy
-npm.cmd run start:deployment
+## 2. Inject configuration
+
+Use the [complete environment reference](ENVIRONMENT_REFERENCE.md) and [deployment example](../.env.deployment.example). Each setting has a purpose, secret classification, source and verification method. Inject secret values in the host's secret manager. Build with the intended `NEXT_PUBLIC_SUPABASE_URL` and browser-safe key. Use canonical HTTPS origins for `SEED_APP_ORIGIN` and `SEED_PORTAL_ORIGIN`. Keep local fixture flags disabled.
+
+Give the web and worker roles only the required application operations. Enable PostgreSQL TLS with `sslmode=verify-full` and the platform CA. Use the runtime login in `DATABASE_URL` and the dedicated migration login in `DIRECT_URL`. Confirm the database name, role and database-level `seed.deployment` before migration. The staging marker is `staging`, and production uses `production`. From a fresh connection inspect:
+
+```sql
+SELECT current_database(), current_user, current_setting('seed.deployment', true);
 ```
 
-`deploy:verify` checks configuration fields. `start:deployment` opens the runtime connection and confirms the actual database name, login role, and `seed.deployment` marker before starting Next.js. Keep fixture flags disabled and checkout gated until provider acceptance. Local previews use the [isolated workspace commands](feature-workspace.md#start-the-local-services).
+Confirm the expected web/worker names and roles independently of the connection strings. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
-## Hosted Auth, storage and proxy
+## 3. Configure Supabase and HTTPS
 
-Use the canonical application and portal HTTPS origins in Supabase redirect allowlists. Configure hosted OTP and email delivery through the project's approved SMS and SMTP providers. Test confirmation, expired sessions, logout, and customer email recovery. Scope Storage bucket and write policies to the actual visibility requirements. The local image-bucket migration supports synthetic public images. Documents and exports in the app use scope checks and private no-store headers. At the proxy, verify HTTPS redirects, no-store for authenticated responses, compatible frame policy for approved tabs, and rate limits on public authentication and callbacks. [Operations runbook](OPERATIONS_RUNBOOK.md)
+1. Set the Supabase Site URL and allow-list the exact HTTPS URLs for `/auth/callback` and `/portal/auth`. Verify staff phone OTP and customer email confirmation using sandbox SMS and SMTP before enabling real delivery.
+2. Enable email confirmation and secure email changes. Use approved auth providers for the agreed routes. The reviewed staff and portal flows rely on OTP or verified email, and external connector OAuth is a separate binding mechanism.
+3. Review `avatars` and `images` policies against the required visibility. The local migration creates public reads and owner-scoped writes for synthetic images. Verify allowed MIME types, object scope and write permissions on hosted Storage. Customer invoices and exports use SEED's authenticated routes.
+4. Configure canonical DNS, TLS renewal and HTTP redirects. Check actual forwarded HTTPS behavior, cookie scope, private cache headers, compatible frame policies and rate limits for Auth and public callbacks. [Supabase redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls) · [Storage access control](https://supabase.com/docs/guides/storage/security/access-control)
 
-## Worker and provider setup
+## 4. Rehearse the database release
 
-Configure each worker process with its own runtime `DATABASE_URL`, `SEED_WORKER_DATABASE_NAME` and `SEED_WORKER_DATABASE_ROLE`. A database administrator sets the database-level `seed.deployment` setting to the exact mode, for example `staging` on the dedicated staging database. Confirm the value from a fresh connection using `current_setting('seed.deployment', true)`. The worker compares the actual current database and role with the configured expectations before loading any handlers. Keep workers in supervised processes and disable provider writes until acceptance succeeds.
+1. Record the reviewed Git SHA and migration filenames. Ensure migrated test environments show all intended migrations and an empty schema diff.
+2. Take a provider snapshot or logical PostgreSQL dump. Securely back up Auth configuration and accounts, Storage content and the versioned keyring using the approved managed procedures.
+3. Restore to a fresh isolated target. Compare table and row fingerprints, inventory counters and movement history, account balances, provider references and representative private downloads.
+4. Reconcile historical exceptions and agree on the change window. For legacy imports verify opening stock, receivables, payables, payment-term assignments and ledger source links. Record the plan for interrupted manual journals and partial payments.
+5. Pause stock writers, payment creation and relevant workers during the approved migration window. Preserve event, lease and settlement history. Use the narrowly scoped migration login against the explicitly verified target. [Prisma migration guidance](https://www.prisma.io/docs/orm/prisma-migrate/workflows/development-and-production)
 
-| Workload | Command and provider requirements |
+## 5. Build, migrate and start
+
+The commands are project entry points verified locally. Run the migration section only after the environment owner confirms the approved staging or production target and a recoverable backup.
+
+```bash
+npm ci --include=dev
+npm run deploy:verify
+npx --no-install prisma validate
+npm run lint
+npm run build
+npm run typecheck
+```
+
+**Database write follows.** Confirm the target and the migration identity against the release record before execution. Staging acceptance precedes any production change window.
+
+```bash
+npx --no-install prisma migrate status
+npx --no-install prisma migrate deploy
+npm run start:deployment
+```
+
+`deploy:verify` validates configuration. `start:deployment` verifies the connected runtime database, role and environment marker before starting Next.js. Use a built artifact tied to the reviewed SHA. Keep provider writes disabled until their acceptance tests pass. The readiness endpoint responds to bounded queries against the application schema. Liveness independently checks that the process responds.
+
+## 6. Start only the agreed workers and providers
+
+| Integration | Setup and verification |
 | --- | --- |
-| Webhooks | `npm.cmd run worker:webhooks`. Configure the versioned connection keyring, supported HTTPS destination, and receiver signing secret. Approve the receiver and repeat timeout, duplicate and restart scenarios. |
-| Shopify and channels | `npm.cmd run worker:channels`. Shopify requires credentials for a same-organization development store, approved scopes, and an exclusive business binding. [Shopify configuration](shopify.md) |
-| Automation | `npm.cmd run worker:automations`. The worker evaluates the business timezone and due schedules. Verify rule outcomes and permission revocation. Local Mailpit actions require production SMTP work before real email delivery. |
-| EDI | `npm.cmd run worker:edi` is the local fixture runner. A hosted partner transport, protocol and credentials require verified implementation and certification. [EDI scope](edi.md) |
-| Stripe | Use a test merchant and test keys. Register the signed webhook at `/api/portal/stripe`. Keep `SEED_PORTAL_STRIPE_ACCEPT_NEW=0` until sandbox checkout and ledger checks are accepted. [Stripe setup](customer-portal.md#stripe-sandbox-setup-and-verification) |
-| Native push | `npm.cmd run worker:native-push`. Provision a dedicated Expo push project, access token and signed development builds. Keep signing materials out of source. [Native setup](native-warehouse.md) |
+| Webhooks | `npm run worker:webhooks`. Provision the versioned keyring and an approved HTTPS destination. Verify signed delivery, timeout handling, replay and receiver reconciliation. [Webhooks](webhooks.md) |
+| Shopify and channels | `npm run worker:channels`. Bind an authorized development store with approved scopes and a single business. Verify catalog mapping, stock writes, fulfillment and replay. [Shopify](shopify.md) |
+| WooCommerce and Amazon | The repository has no adapters. Agree data contracts and build the required adapter before enabling either. |
+| EDI | `npm run worker:edi` is the fixture worker. Supply partner standards, versioned maps, secure transport and certification as new acceptance work. [EDI](edi.md) |
+| Automation and email | `npm run worker:automations`. Confirm due rules and timezones. Supabase SMTP covers Auth email. Current Mailpit automation delivery is a fixture and real operational notification delivery requires acceptance. [Automation](automations.md) |
+| Stripe | Provision a dedicated sandbox merchant and matching signing secret for `/api/portal/stripe`. Verify settlement, refund events, retries and ledger entries with sandbox keys before enabling checkout. [Portal payments](customer-portal.md#stripe-sandbox-setup-and-verification) |
+| Expo push | `npm run worker:native-push`. Validate Expo project credentials, Android/iOS signing, delivery receipts and revoked devices on real hardware. [Mobile setup](native-warehouse.md) |
 
-## Monitoring, backup and recovery
+## 7. Accept staging after deployment
 
-- Probe `GET /api/health/live` for process health and `GET /api/health/ready` for bounded reads of the business, warehouse, integration queue, and portal payment tables. Both responses use no-store caching. Connectivity, missing tables, or missing read grants can make readiness return 503 while the process remains live. Check Prisma migration status before starting traffic. Use separate end-to-end probes for authentication and a real test workflow. Restrict probe traffic at the edge and alert on repeated 503s.
-- Monitor web and worker exit status, route latency, queue depth by kind/status, oldest due job, repeated failures, stuck leases and database pool usage. Keep sensitive events, tokens, invoices, and customer content out of external logs. Configure alert owners and retention in the hosting platform. The local health endpoints do not cover external provider health.
-- Rehearse backup and restore of PostgreSQL, Auth identities and settings, Storage content, worker leases, provider cursors, vault keys and payment references. Restore to an isolated target and compare ledger, inventory, orders and documents. Keep key material protected separately from backups.
-- At cutover, pause stock writers, checkout, and outbound workers. Record current balances and provider references. Apply the reviewed migrations to the named database and run fixture acceptance. Resume workers individually. If a deployment fails, pause affected jobs and reconcile provider state before replaying the same stable operation IDs. Keep valid receipts and history. [Recovery procedure](readiness-guide.md#backup-cutover-and-recovery)
+- Confirm startup identity, liveness, readiness and expected logs. Exercise both public routes and authenticated flows at the actual HTTPS origin.
+- Check an owner, restricted employee, invited customer and revoked device. Verify direct private URLs and downloads across roles.
+- Run a purchase and stock receipt, a split/backordered sale, a dispatch and an invoice. Reconcile the stock movements, supplier payable and exact customer receipt.
+- Verify provider writes only in dedicated test accounts. Retry a known event and restart one worker. Compare provider state and the persisted operation ID before releasing queued work.
+- Verify email confirmation and revocation, backup and restore, physical workflows, alerts, capacity and accessibility for the rollout scope.
+
+## 8. Recover and maintain
+
+Drain or pause affected writes first. Preserve deployment SHA, migration state, queue state, and provider references. Roll back to a previous compatible web or worker artifact only after checking schema and data compatibility. Reverting code leaves applied migrations in place. Restore databases and provider-related state to a separate target when recovery requires restoration. Reconcile operations after the backup before routing traffic. For integration failures, verify what the provider committed before replaying the existing request identity.
+
+Alert on repeated readiness failures, request and worker errors, oldest due job, stale leases, backup age and pool saturation. Keep sensitive records outside external logs, rotate secrets with overlap where required, and validate updates through the same build, isolation and release gates. [Operations runbook](OPERATIONS_RUNBOOK.md)
