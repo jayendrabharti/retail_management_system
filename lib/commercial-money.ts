@@ -18,6 +18,33 @@ export function legacyPaymentAmount(amount: number, method: PaymentMethod) {
   return payment;
 }
 
+export function manualLedgerAmount(amount: number) {
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 999999999) {
+    throw new Error("Transaction amount must be greater than 0 and at most 999999999");
+  }
+  const value = new Decimal(amount);
+  if (value.decimalPlaces() > 2) throw new Error("Transaction amount must have at most two decimal places");
+  return value;
+}
+
+export async function requireLedgerSources(
+  tx: Tx, businessId: string, source: { saleId?: string; purchaseId?: string; partyId?: string; expenseId?: string },
+) {
+  const { saleId, purchaseId, partyId, expenseId } = source;
+  if (saleId && !await tx.sale.findUnique({
+    where: { id: saleId, businessId, warehouseId: null }, select: { id: true },
+  })) throw new Error("Referenced sale not found");
+  if (purchaseId && !await tx.purchase.findUnique({
+    where: { id: purchaseId, businessId, warehouseId: null }, select: { id: true },
+  })) throw new Error("Referenced purchase not found");
+  if (partyId && !await tx.party.findUnique({
+    where: { id: partyId, businessId, isActive: true }, select: { id: true },
+  })) throw new Error("Referenced party not found");
+  if (expenseId && !await tx.expense.findUnique({
+    where: { id: expenseId, businessId }, select: { id: true },
+  })) throw new Error("Referenced expense not found");
+}
+
 export function legacyPaymentBalances(
   document: { totalAmount: Decimal; paidAmount: Decimal; balanceAmount: Decimal }, payment: Decimal,
 ) {

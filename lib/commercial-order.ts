@@ -7,6 +7,14 @@ type Scope = { businessId: string; warehouseId: string; actorId: string; operati
 type Line = { productId: string; quantity: number; mode: SaleLineMode; unitPrice: Prisma.Decimal | string; taxRate: Prisma.Decimal | string;
   discount: Prisma.Decimal | string; sourceAmounts?: Prisma.InputJsonObject; formulaDiscountAmount?: string };
 
+export async function requireActivePaymentTerm(db: Pick<Tx, "paymentTerm">, businessId: string, id: string) {
+  const term = await db.paymentTerm.findUnique({
+    where: { id, businessId, isActive: true },
+    select: { id: true },
+  });
+  if (!term) throw new Error("Payment term not found");
+}
+
 export async function assignLegacyInvoiceNumber(tx: Tx, sale: Pick<Sale, "id" | "businessId" | "saleNumber">) {
   // The database allocates saleNumber across businesses. Older invoices used per-business counts.
   const candidate = `INV-${String(sale.saleNumber).padStart(6, "0")}`;

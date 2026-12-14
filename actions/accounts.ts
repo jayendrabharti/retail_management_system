@@ -11,8 +11,9 @@ import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
+import { manualLedgerAmount, requireLedgerSources } from "@/lib/commercial-money";
 import { requireBusinessLedger } from "@/lib/current-warehouse-access";
-import { legacyTransactionScope } from "@/lib/warehouse-access";
+import { legacyTransactionScope, lockBusinessStock } from "@/lib/warehouse-access";
 
 // Types
 interface CreateAccountData {
@@ -363,49 +364,31 @@ export const createTransactionAction = async (
 ): Promise<TransactionResult> => {
   try {
     const { businessId } = await requireBusinessLedger();
+    const amount = manualLedgerAmount(data.amount);
 
-    // Verify both accounts exist and belong to business
-    const [debitAccount, creditAccount] = await Promise.all([
-      prisma.account.findFirst({
-        where: {
-          id: data.debitAccountId,
-          businessId,
-          isActive: true,
-        },
-      }),
-      prisma.account.findFirst({
-        where: {
-          id: data.creditAccountId,
-          businessId,
-          isActive: true,
-        },
-      }),
-    ]);
-
-    if (!debitAccount) {
-      throw new Error("Debit account not found");
-    }
-
-    if (!creditAccount) {
-      throw new Error("Credit account not found");
-    }
-
-    if (data.amount <= 0) {
-      throw new Error("Transaction amount must be greater than 0");
+    if (data.debitAccountId === data.creditAccountId) {
+      throw new Error("Debit and credit accounts cannot be the same");
     }
 
     const transaction = await prisma.$transaction(async (tx) => {
-      if (data.saleId && !await tx.sale.findUnique({ where: { warehouseId: null, id: data.saleId, businessId }, select: { id: true } })) {
-        throw new Error("Sale not found");
+      await lockBusinessStock(tx, businessId);
+      const accounts = await tx.account.findMany({
+        where: { businessId, isActive: true, id: { in: [data.debitAccountId, data.creditAccountId] } },
+        select: { id: true },
+      });
+      if (!accounts.some(({ id }) => id === data.debitAccountId)) {
+        throw new Error("Debit account not found");
       }
-      if (data.purchaseId && !await tx.purchase.findUnique({ where: { warehouseId: null, id: data.purchaseId, businessId }, select: { id: true } })) {
-        throw new Error("Purchase not found");
+      if (!accounts.some(({ id }) => id === data.creditAccountId)) {
+        throw new Error("Credit account not found");
       }
+      await requireLedgerSources(tx, businessId, data);
+
       // Create transaction record
       const newTransaction = await tx.transaction.create({
         data: {
           description: data.description,
-          amount: new Decimal(data.amount),
+          amount,
           type: data.type,
           debitAccountId: data.debitAccountId,
           creditAccountId: data.creditAccountId,
@@ -429,7 +412,7 @@ export const createTransactionAction = async (
         where: { id: data.debitAccountId },
         data: {
           balance: {
-            increment: data.amount,
+            increment: amount,
           },
           updatedAt: new Date(),
         },
@@ -439,7 +422,7 @@ export const createTransactionAction = async (
         where: { id: data.creditAccountId },
         data: {
           balance: {
-            decrement: data.amount,
+            decrement: amount,
           },
           updatedAt: new Date(),
         },

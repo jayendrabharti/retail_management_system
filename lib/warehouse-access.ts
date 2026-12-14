@@ -70,9 +70,13 @@ export async function lockBusinessStock(tx: Prisma.TransactionClient, businessId
 export function legacyTransactionScope(businessId: string): Prisma.TransactionWhereInput {
   return {
     businessId,
+    debitAccount: { businessId },
+    creditAccount: { businessId },
     AND: [
       { OR: [{ saleId: null }, { sale: { businessId } }] },
       { OR: [{ purchaseId: null }, { purchase: { businessId } }] },
+      { OR: [{ partyId: null }, { party: { businessId } }] },
+      { OR: [{ expenseId: null }, { expense: { businessId } }] },
     ],
   };
 }

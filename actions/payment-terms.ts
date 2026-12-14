@@ -3,6 +3,8 @@ import "server-only";
 import prisma from "@/prisma/client";
 import { PaymentTerm } from "@prisma/client";
 import { getCurrentBusinessId } from "./businesses";
+import { requireBusinessLedger } from "@/lib/current-warehouse-access";
+import { lockBusinessStock } from "@/lib/warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
 
@@ -68,16 +70,10 @@ export const createPaymentTermAction = async (
   paymentTermData: CreatePaymentTermData,
 ): Promise<PaymentTermResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
-
+    const { businessId } = await requireBusinessLedger();
+    const { name, description, daysNet, discountDays, discountPercent } = paymentTermData;
     const paymentTerm = await prisma.paymentTerm.create({
-      data: {
-        ...paymentTermData,
-        businessId,
-      },
+      data: { name, description, daysNet, discountDays, discountPercent, businessId },
     });
 
     revalidatePath("/");
@@ -98,11 +94,12 @@ export const updatePaymentTermAction = async (
   paymentTermData: UpdatePaymentTermData,
 ): Promise<PaymentTermResult> => {
   try {
-    const { id, ...updateData } = paymentTermData;
+    const { businessId } = await requireBusinessLedger();
+    const { id, name, description, daysNet, discountDays, discountPercent, isActive } = paymentTermData;
 
     const paymentTerm = await prisma.paymentTerm.update({
-      where: { id },
-      data: updateData,
+      where: { id, businessId },
+      data: { name, description, daysNet, discountDays, discountPercent, isActive },
     });
 
     revalidatePath("/");
@@ -123,8 +120,10 @@ export const getPaymentTermByIdAction = async (
   id: string,
 ): Promise<PaymentTermResult> => {
   try {
+    const businessId = await getCurrentBusinessId();
+    if (!businessId) throw new Error("No business selected");
     const paymentTerm = await prisma.paymentTerm.findUnique({
-      where: { id },
+      where: { id, businessId },
     });
 
     return {
@@ -144,43 +143,24 @@ export const deletePaymentTermAction = async (
   id: string,
 ): Promise<PaymentTermResult> => {
   try {
-    // Check if payment term is being used
-    const partiesUsingTerm = await prisma.party.count({
-      where: { paymentTermId: id },
-    });
-
-    const purchasesUsingTerm = await prisma.purchase.count({
-      where: { warehouseId: null, paymentTermId: id },
-    });
-
-    const salesUsingTerm = await prisma.sale.count({
-      where: { warehouseId: null, paymentTermId: id },
-    });
-
-    if (partiesUsingTerm > 0 || purchasesUsingTerm > 0 || salesUsingTerm > 0) {
-      // If being used, just deactivate
-      const paymentTerm = await prisma.paymentTerm.update({
-        where: { id },
-        data: { isActive: false },
+    const { businessId } = await requireBusinessLedger();
+    const paymentTerm = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const where = { id, businessId };
+      const term = await tx.paymentTerm.findUnique({
+        where,
+        select: { _count: { select: { parties: true, purchases: true, sales: true } } },
       });
+      if (!term) throw new Error("Payment term not found");
+      const { parties, purchases, sales } = term._count;
+      if (parties + purchases + sales > 0) {
+        return tx.paymentTerm.update({ where, data: { isActive: false } });
+      }
+      return tx.paymentTerm.delete({ where });
+    });
 
-      revalidatePath("/");
-      return {
-        data: paymentTerm,
-        errorMessage: null,
-      };
-    } else {
-      // If not being used, actually delete
-      const paymentTerm = await prisma.paymentTerm.delete({
-        where: { id },
-      });
-
-      revalidatePath("/");
-      return {
-        data: paymentTerm,
-        errorMessage: null,
-      };
-    }
+    revalidatePath("/");
+    return { data: paymentTerm, errorMessage: null };
   } catch (error) {
     return {
       data: null,
@@ -194,18 +174,14 @@ export const togglePaymentTermStatusAction = async (
   id: string,
 ): Promise<PaymentTermResult> => {
   try {
-    const currentTerm = await prisma.paymentTerm.findUnique({
-      where: { id },
-      select: { isActive: true },
-    });
+    const { businessId } = await requireBusinessLedger();
+    const paymentTerm = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const where = { id, businessId };
+      const currentTerm = await tx.paymentTerm.findUnique({ where, select: { isActive: true } });
+      if (!currentTerm) throw new Error("Payment term not found");
 
-    if (!currentTerm) {
-      throw new Error("Payment term not found");
-    }
-
-    const paymentTerm = await prisma.paymentTerm.update({
-      where: { id },
-      data: { isActive: !currentTerm.isActive },
+      return tx.paymentTerm.update({ where, data: { isActive: !currentTerm.isActive } });
     });
 
     revalidatePath("/");

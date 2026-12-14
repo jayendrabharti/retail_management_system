@@ -9,7 +9,7 @@ import { revalidatePath } from "next/cache";
 import { lockBusinessStock } from "@/lib/warehouse-access";
 import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
 import { legacyPaymentAmount, legacyPaymentBalances, postCommercialLedger } from "@/lib/commercial-money";
-import { assignLegacyInvoiceNumber } from "@/lib/commercial-order";
+import { assignLegacyInvoiceNumber, requireActivePaymentTerm } from "@/lib/commercial-order";
 
 // Types
 interface CreateSaleData {
@@ -371,19 +371,8 @@ export const createSaleAction = async (
         }
       }
 
-      // Verify payment term exists if provided
       if (data.paymentTermId) {
-        const paymentTerm = await tx.paymentTerm.findFirst({
-          where: {
-            id: data.paymentTermId,
-            businessId,
-            isActive: true,
-          },
-        });
-
-        if (!paymentTerm) {
-          throw new Error("Payment term not found");
-        }
+        await requireActivePaymentTerm(tx, businessId, data.paymentTermId);
       }
 
       // Verify quotation exists if provided
@@ -662,6 +651,10 @@ export const updateSaleAction = async (
         if (!party) {
           throw new Error("Customer not found");
         }
+      }
+
+      if (data.paymentTermId && data.paymentTermId !== existingSale.paymentTermId) {
+        await requireActivePaymentTerm(tx, businessId, data.paymentTermId);
       }
 
       // If items are being updated, validate them

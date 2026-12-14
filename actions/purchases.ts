@@ -14,6 +14,7 @@ import { revalidatePath } from "next/cache";
 import { lockBusinessStock } from "@/lib/warehouse-access";
 import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
 import { legacyPaymentAmount, legacyPaymentBalances, postCommercialLedger } from "@/lib/commercial-money";
+import { requireActivePaymentTerm } from "@/lib/commercial-order";
 
 // Types
 interface CreatePurchaseData {
@@ -216,19 +217,8 @@ export const createPurchaseAction = async (
       }
     }
 
-    // Verify payment term exists if provided
     if (data.paymentTermId) {
-      const paymentTerm = await prisma.paymentTerm.findFirst({
-        where: {
-          id: data.paymentTermId,
-          businessId,
-          isActive: true,
-        },
-      });
-
-      if (!paymentTerm) {
-        throw new Error("Payment term not found");
-      }
+      await requireActivePaymentTerm(prisma, businessId, data.paymentTermId);
     }
 
     // Verify all products exist and calculate totals
@@ -509,6 +499,9 @@ export const updatePurchaseAction = async (
 
     const purchase = await prisma.$transaction(async (tx) => {
       await lockBusinessStock(tx, businessId);
+      if (data.paymentTermId && data.paymentTermId !== existingPurchase.paymentTermId) {
+        await requireActivePaymentTerm(tx, businessId, data.paymentTermId);
+      }
       // Update purchase
       const updatedPurchase = await tx.purchase.update({
         where: { warehouseId: null, id: data.id, businessId, updatedAt: existingPurchase.updatedAt },

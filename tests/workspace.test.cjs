@@ -353,6 +353,60 @@ test("legacy actions preserve stock effects and money calculations", async () =>
   assert.deepEqual(await snapshot(), [onHand, reserved, available]);
 });
 
+test("legacy orders retain their selected payment term when it is retired", async () => {
+  const { users, businesses } = await seedWorkspaceFixtures(db, "payment-terms-" + randomUUID());
+  const { id: businessId, productId } = businesses.a;
+  fixture.setSession(users["owner-a"].userId, businessId);
+  const terms = require("../actions/payment-terms.ts");
+  const sales = require("../actions/sales.ts");
+  const purchases = require("../actions/purchases.ts");
+  const term = requireSuccess(await terms.createPaymentTermAction({ name: "Net 30", daysNet: 30 }));
+  const items = [{ productId, quantity: 1, unitPrice: 20, taxRate: 0 }];
+  const sale = requireSuccess(await sales.createSaleAction({ items }));
+  const purchase = requireSuccess(await purchases.createPurchaseAction({ items }));
+
+  requireSuccess(await sales.updateSaleAction({ id: sale.id, paymentTermId: term.id }));
+  requireSuccess(await purchases.updatePurchaseAction({ id: purchase.id, paymentTermId: term.id }));
+  const retired = requireSuccess(await terms.deletePaymentTermAction(term.id));
+  assert.equal(retired.isActive, false);
+  assert.equal((await db.sale.findUniqueOrThrow({ where: { id: sale.id } })).paymentTermId, term.id);
+  assert.equal((await db.purchase.findUniqueOrThrow({ where: { id: purchase.id } })).paymentTermId, term.id);
+});
+
+test("concurrent manual journals preserve source records and exact debit and credit balances", async () => {
+  const { users, businesses } = await seedWorkspaceFixtures(db, "manual-journal-" + randomUUID());
+  const { id: businessId, customerId } = businesses.a;
+  fixture.setSession(users["owner-a"].userId, businessId);
+  const accounts = require("../actions/accounts.ts");
+  const accounting = require("../actions/accounting.ts");
+  const debit = await db.account.create({ data: { businessId, name: "Fixture Debit", accountType: "CASH" } });
+  const credit = await db.account.create({ data: { businessId, name: "Fixture Credit", accountType: "REVENUE" } });
+  const journal = {
+    description: "Opening correction", type: "ADJUSTMENT",
+    debitAccountId: debit.id, creditAccountId: credit.id, partyId: customerId,
+  };
+  const recorded = await Promise.all([
+    accounts.createTransactionAction({ ...journal, amount: 8.14 }),
+    accounting.createTransactionAction({ ...journal, amount: 3.07 }),
+  ]);
+  assert.deepEqual(recorded.map((entry) => requireSuccess(entry).partyId), [customerId, customerId]);
+  assert.match((await accounts.createTransactionAction({ ...journal, amount: 1.001 })).errorMessage, /two decimal places/);
+  const transactions = requireSuccess(await accounts.getTransactionsAction(debit.id));
+  assert.deepEqual(transactions.map(({ amount }) => amount.toFixed(2)).sort(), ["3.07", "8.14"]);
+  assert.deepEqual(requireSuccess(await accounting.getAccountBalanceAction(debit.id)), {
+    balance: 11.21, debitTotal: 11.21, creditTotal: 0,
+  });
+  assert.deepEqual(requireSuccess(await accounting.getAccountBalanceAction(credit.id)), {
+    balance: -11.21, debitTotal: 0, creditTotal: 11.21,
+  });
+});
+
+function requireSuccess(result) {
+  assert.equal(result.errorMessage, null);
+  assert(result.data);
+  return result.data;
+}
+
 test("legacy return approval creates warehouse stock only for valid tracked items", async () => {
   const { users, businesses } = await seedWorkspaceFixtures(db, "return-stock-" + randomUUID());
   const { id: businessId, productId } = businesses.a;
