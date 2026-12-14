@@ -3,9 +3,7 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
+  provider = "postgresql"
 }
 
 // ============================================
@@ -43,8 +41,60 @@ model User {
   // Relationships
   businessUsers   BusinessUser[] // Many-to-many with businesses
   ownedBusinesses Business[]     @relation("BusinessOwner") // Businesses owned by this user
+  nativeDevices   NativeDevice[]
 
   @@map("users")
+}
+
+model NativeDevice {
+  id             String @id @default(uuid()) @db.Uuid
+  userId         String
+  installationId String @db.Uuid
+  platform       String
+  name           String
+  tokenHash      String @unique
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  user           User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subscriptions  NativePushSubscription[]
+
+  @@index([userId, createdAt])
+  @@index([userId, installationId, revokedAt])
+  @@map("native_devices")
+}
+
+model NativePushSubscription {
+  id          String @id
+  businessId  String
+  warehouseId String
+  deviceId    String @db.Uuid
+  token       String
+  projectId   String @db.Uuid
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+  device      NativeDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict)
+  queue       IntegrationQueue @relation(fields: [id, businessId], references: [id, businessId], onDelete: Restrict)
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+  tickets     NativePushTicket[]
+
+  @@unique([id, businessId])
+  @@index([businessId, warehouseId, revokedAt])
+  @@index([deviceId, revokedAt])
+  @@map("native_push_subscriptions")
+}
+
+model NativePushTicket {
+  queueId    String
+  eventId    String
+  ticketId   String @unique
+  businessId String
+  acceptedAt DateTime @default(now())
+  subscription NativePushSubscription @relation(fields: [queueId, businessId], references: [id, businessId], onDelete: Restrict)
+  event        IntegrationEvent @relation(fields: [eventId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@id([queueId, eventId])
+  @@map("native_push_tickets")
 }
 
 enum UserRole {
@@ -103,6 +153,7 @@ model Business {
   logoImage      String?
   website        String?
   currency       String    @default("INR")
+  timeZone       String    @default("UTC")
   fiscalYear     String    @default("april-march")
   taxSettings    Json? // Store tax configuration
   isActive       Boolean   @default(true)
@@ -134,6 +185,17 @@ model Business {
   paymentTerms    PaymentTerm[]
   discountSchemes DiscountScheme[]
   taxRates        TaxRate[]
+  warehouses      Warehouse[]
+  documentTemplates DocumentTemplate[]
+  reportingTagCategories ReportingTagCategory[]
+  reportingTagSets ReportingTagSet[]
+  integrationConnections IntegrationConnection[]
+  integrationAuthorizations IntegrationAuthorization[]
+  integrationEvents IntegrationEvent[]
+  integrationQueues IntegrationQueue[]
+  automationRules AutomationRule[]
+  financeFormulas FinanceFormula[]
+  externalTabs    ExternalTab[]
 
   @@map("businesses")
 }
@@ -153,9 +215,73 @@ model BusinessUser {
   staff           Staff[]
   cashbookEntries CashbookEntry[]
   expenses        Expense[]
+  warehouseGrants WarehouseGrant[]
 
   @@unique([businessId, userId])
+  @@unique([id, businessId])
   @@map("business_users")
+}
+
+model Warehouse {
+  id          String   @id @default(cuid())
+  businessId  String
+  code        String
+  name        String
+  createdAt   DateTime @default(now())
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  grants      WarehouseGrant[]
+  inventory   Inventory[]
+  movements   StockMovement[]
+  fulfillmentOrders FulfillmentOrder[]
+  replenishmentOrders ReplenishmentOrder[]
+  workflowOperations WarehouseWorkflowOperation[]
+  nativePushSubscriptions NativePushSubscription[]
+  commercialSales Sale[]
+  dropshipPurchases Purchase[]
+  issuedDocuments IssuedDocument[]
+  integrationEvents IntegrationEvent[]
+  webhookSubscriptions WebhookSubscription[]
+  externalTabs ExternalTab[]
+  channelLocations ChannelLocation[]
+  automationVersions AutomationVersion[]
+  financeFormulas FinanceFormula[]
+  packingBoxTypes PackingBoxType[]
+
+  @@unique([businessId, code])
+  @@unique([id, businessId])
+  ediPartners EdiPartner[]
+
+  @@map("warehouses")
+}
+
+model WarehouseGrant {
+  businessId     String
+  warehouseId    String
+  memberId       String
+  canView        Boolean @default(false)
+  canReceive     Boolean @default(false)
+  canPack        Boolean @default(false)
+  canTransfer    Boolean @default(false)
+  warehouse      Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+  member         BusinessUser @relation(fields: [memberId, businessId], references: [id, businessId], onDelete: Cascade)
+
+  @@id([warehouseId, memberId])
+  @@index([memberId])
+  @@map("warehouse_grants")
+}
+
+model WarehouseBackfillAudit {
+  businessId          String @id
+  rowCount            BigInt
+  quantity           BigInt
+  reservedQty        BigInt
+  availableQty       BigInt
+  inconsistentRows   BigInt
+  crossBusinessRows  BigInt
+  movementCount      BigInt
+  recordedAt         DateTime @default(now())
+
+  @@map("warehouse_backfill_audit")
 }
 
 // ============================================
@@ -266,10 +392,15 @@ model Product {
   quotationItems QuotationItem[]
   priceHistory   PriceHistory[]
   productBatch   ProductBatch[]
+  fulfillmentLines FulfillmentOrderLine[]
+  replenishmentLines ReplenishmentOrderLine[]
   returnItems    ReturnItem[]
+  channelSkus    ChannelSku[]
+  packingMeasurement ProductPackingMeasurement?
 
   @@index([businessId, categoryId, isActive])
   @@index([businessId, name])
+  @@unique([id, businessId])
   @@map("products")
 }
 
@@ -290,6 +421,7 @@ model Inventory {
   id           String   @id @default(cuid())
   quantity     Int      @default(0)
   reservedQty  Int      @default(0)
+  orderReservedQty Int  @default(0)
   availableQty Int      @default(0) // Auto-calculated: quantity - reservedQty
   shelf        String?
   lastUpdated  DateTime @default(now())
@@ -302,8 +434,12 @@ model Inventory {
   businessId String
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
-  @@unique([productId, businessId])
+  warehouseId String @default("")
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+
+  @@unique([productId, warehouseId])
   @@index([businessId])
+  @@index([warehouseId])
   @@map("inventory")
 }
 
@@ -324,7 +460,11 @@ model StockMovement {
   businessId String
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
+  warehouseId String @default("")
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+
   @@index([businessId, productId, createdAt])
+  @@index([warehouseId, createdAt])
   @@map("stock_movements")
 }
 
@@ -387,7 +527,15 @@ model Party {
   sales        Sale[]
   quotations   Quotation[]
   transactions Transaction[]
+  fulfillmentOrders FulfillmentOrder[]
+  replenishmentOrders ReplenishmentOrder[]
+  salesChannels SalesChannel[]
+  portalMembers CustomerPortalMember[]
+  portalInvites CustomerPortalInvite[]
+  portalDocuments IssuedDocument[] @relation("PortalInvoiceParty")
+  portalPayments PortalPayment[]
 
+  @@unique([id, businessId])
   @@index([businessId, type, isActive])
   @@map("parties")
 }
@@ -396,6 +544,356 @@ enum PartyType {
   SUPPLIER
   CUSTOMER
   BOTH
+}
+
+// The operational order tables form the explicit stock-workflow boundary.
+// Legacy Sale and Purchase documents retain their existing stock behavior.
+enum OrderPaymentState {
+  UNBILLED
+}
+
+model FulfillmentOrder {
+  id          String @id @default(cuid())
+  number      Int @unique @default(autoincrement())
+  businessId  String
+  warehouseId String
+  customerId  String?
+  confirmedAt DateTime @default(now())
+  promisedOn  DateTime? @db.Date
+  payment     OrderPaymentState @default(UNBILLED)
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+  customer    Party? @relation(fields: [customerId, businessId], references: [id, businessId], onDelete: Restrict)
+  lines       FulfillmentOrderLine[]
+  packages    WarehousePackage[]
+  channelOrder ChannelOrder?
+
+  @@unique([id, businessId])
+  @@unique([id, businessId, warehouseId])
+  @@index([businessId, warehouseId, number])
+  @@map("fulfillment_orders")
+}
+
+model FulfillmentOrderLine {
+  id           String @id @default(cuid())
+  orderId      String
+  businessId   String
+  productId    String
+  ordered      Int
+  cancelled    Int @default(0)
+  fulfilled    Int @default(0)
+  allocated    Int @default(0)
+  onHold       Boolean @default(false)
+  order        FulfillmentOrder @relation(fields: [orderId, businessId], references: [id, businessId], onDelete: Cascade)
+  product      Product @relation(fields: [productId, businessId], references: [id, businessId], onDelete: Restrict)
+  events       OrderAllocationEvent[]
+  saleItem     SaleItem?
+  packageItems WarehousePackageItem[]
+
+  @@unique([id, orderId])
+  @@unique([orderId, productId])
+  @@index([businessId, productId])
+  @@map("fulfillment_order_lines")
+}
+
+enum WarehousePackageStatus {
+  DRAFT
+  PACKED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+model WarehousePackage {
+  id           String @id @default(cuid())
+  number       Int @unique @default(autoincrement())
+  orderId      String
+  businessId   String
+  warehouseId  String
+  status       WarehousePackageStatus @default(DRAFT)
+  slipRevision Int @default(0)
+  contentsRevision Int @default(1)
+  createdAt    DateTime @default(now())
+  order        FulfillmentOrder @relation(fields: [orderId, businessId, warehouseId], references: [id, businessId, warehouseId], onDelete: Restrict)
+  items        WarehousePackageItem[]
+  shipment     WarehouseShipment?
+  slips        WarehousePackingSlip[]
+  packingPlans PackagePackingPlan[]
+
+  @@unique([id, orderId])
+  @@unique([id, businessId, warehouseId])
+  @@index([orderId, status])
+  ediMessages EdiMessage[]
+
+  @@map("warehouse_packages")
+}
+
+model WarehousePackageItem {
+  packageId String
+  orderId   String
+  lineId    String
+  quantity  Int
+  delivered Int @default(0)
+  package   WarehousePackage @relation(fields: [packageId, orderId], references: [id, orderId], onDelete: Restrict)
+  line      FulfillmentOrderLine @relation(fields: [lineId, orderId], references: [id, orderId], onDelete: Restrict)
+
+  @@id([packageId, lineId])
+  @@index([lineId])
+  @@map("warehouse_package_items")
+}
+
+model WarehouseShipment {
+  packageId      String @id
+  carrier        String
+  tracking       String
+  shippedOn      DateTime @db.Date
+  lastDeliveryOn DateTime? @db.Date
+  package        WarehousePackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+
+  @@map("warehouse_shipments")
+}
+
+model WarehousePackingSlip {
+  packageId String
+  revision  Int
+  issuedAt  DateTime @default(now())
+  snapshot  Json
+  package   WarehousePackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+
+  @@id([packageId, revision])
+  @@map("warehouse_packing_slips")
+}
+
+enum PackingRotation {
+  FIXED
+  UPRIGHT
+  ANY
+}
+
+enum PackingPlanMode {
+  RECOMMENDED
+  MANUAL
+  UNVERIFIED
+}
+
+model ProductPackingMeasurement {
+  productId        String @id
+  businessId       String
+  version          Int @default(1)
+  lengthMm         Int
+  widthMm          Int
+  heightMm         Int
+  massGrams        Int
+  rotation         PackingRotation
+  fragile          Boolean
+  noTopLoad        Boolean
+  minimumPaddingMm Int
+  updatedAt        DateTime @updatedAt
+  product          Product @relation(fields: [productId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([productId, businessId])
+  @@map("product_packing_measurements")
+}
+
+model PackingBoxType {
+  id               String @id @default(uuid())
+  businessId       String
+  warehouseId      String
+  name             String
+  version          Int @default(1)
+  enabled          Boolean @default(true)
+  lengthMm         Int
+  widthMm          Int
+  heightMm         Int
+  maxGrossGrams    Int
+  tareGrams        Int
+  paddingGrams     Int
+  paddingMm        Int
+  supportsFragile  Boolean
+  updatedAt        DateTime @updatedAt
+  warehouse        Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+  plans            PackagePackingPlan[]
+
+  @@unique([id, businessId, warehouseId])
+  @@unique([warehouseId, name])
+  @@index([businessId, warehouseId, enabled])
+  @@map("packing_box_types")
+}
+
+model PackagePackingPlan {
+  id               String @id @default(uuid())
+  businessId       String
+  warehouseId      String
+  packageId        String
+  boxId            String?
+  revision         Int
+  packageRevision  Int
+  mode             PackingPlanMode
+  algorithmVersion String
+  inputVersion     Int
+  inputHash        String
+  snapshot         Json
+  reason           String?
+  actorId          String
+  createdAt        DateTime @default(now())
+  package          WarehousePackage @relation(fields: [packageId, businessId, warehouseId], references: [id, businessId, warehouseId], onDelete: Restrict)
+  box              PackingBoxType? @relation(fields: [boxId, businessId, warehouseId], references: [id, businessId, warehouseId], onDelete: Restrict)
+
+  @@unique([packageId, revision])
+  @@map("package_packing_plans")
+}
+
+enum DocumentKind {
+  SALES_ORDER
+  PURCHASE_ORDER
+  INVOICE
+  PACKING_SLIP
+  QUOTATION
+  SALES_RETURN
+}
+
+enum DocumentSource {
+  SALE
+  PURCHASE
+  FULFILLMENT_ORDER
+  REPLENISHMENT_ORDER
+  QUOTATION
+  RETURN
+}
+
+model DocumentTemplate {
+  id         String @id @default(cuid())
+  businessId String
+  kind       DocumentKind
+  name       String
+  version    Int @default(1)
+  settings   Json
+  updatedAt  DateTime @updatedAt
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  defaultFor DocumentDefault[]
+
+  @@unique([id, businessId, kind])
+  @@index([businessId, kind, name])
+  @@map("document_templates")
+}
+
+model DocumentDefault {
+  businessId String
+  kind       DocumentKind
+  templateId String
+  template   DocumentTemplate @relation(fields: [templateId, businessId, kind], references: [id, businessId, kind], onDelete: Restrict)
+
+  @@id([businessId, kind])
+  @@map("document_defaults")
+}
+
+model IssuedDocument {
+  id          String @id @default(cuid())
+  businessId  String
+  warehouseId String
+  kind        DocumentKind
+  sourceType  DocumentSource
+  sourceId    String
+  number      Int
+  revision    Int
+  issuedAt    DateTime @default(now())
+  issuedBy    String
+  operationId String
+  request     String
+  snapshot    Json
+  replacesId  String?
+  portalPartyId String?
+  // Reserved immutable issuance metadata. Current sharing is tracked separately.
+  portalPublishedAt DateTime?
+  portalParty Party? @relation("PortalInvoiceParty", fields: [portalPartyId, businessId], references: [id, businessId], onDelete: Restrict)
+  portalPublication PortalInvoicePublication?
+  portalPayments PortalPayment[]
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+  replaces    IssuedDocument? @relation("DocumentCorrection", fields: [replacesId, businessId, kind, sourceType, sourceId], references: [id, businessId, kind, sourceType, sourceId], onDelete: Restrict)
+  replacements IssuedDocument[] @relation("DocumentCorrection")
+
+  @@unique([id, businessId, kind, sourceType, sourceId])
+  @@unique([businessId, kind, number])
+  @@unique([businessId, kind, sourceType, sourceId, revision])
+  @@unique([businessId, operationId])
+  @@index([warehouseId, businessId])
+  @@index([businessId, portalPartyId, portalPublishedAt])
+  ediMessages EdiMessage[]
+
+  @@map("issued_documents")
+}
+
+model PortalInvoicePublication {
+  documentId  String @id
+  publishedAt DateTime
+  withdrawnAt DateTime?
+  actorId     String
+  document    IssuedDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  @@index([publishedAt])
+  @@map("portal_invoice_publications")
+}
+
+model ReplenishmentOrder {
+  id          String @id @default(cuid())
+  number      Int @unique @default(autoincrement())
+  businessId  String
+  warehouseId String
+  supplierId  String?
+  createdAt   DateTime @default(now())
+  payment     OrderPaymentState @default(UNBILLED)
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+  supplier    Party? @relation(fields: [supplierId, businessId], references: [id, businessId], onDelete: Restrict)
+  lines       ReplenishmentOrderLine[]
+
+  @@unique([id, businessId])
+  @@index([businessId, warehouseId, number])
+  @@map("replenishment_orders")
+}
+
+model ReplenishmentOrderLine {
+  id         String @id @default(cuid())
+  orderId    String
+  businessId String
+  productId  String
+  ordered    Int
+  received   Int @default(0)
+  order      ReplenishmentOrder @relation(fields: [orderId, businessId], references: [id, businessId], onDelete: Cascade)
+  product    Product @relation(fields: [productId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([orderId, productId])
+  @@map("replenishment_order_lines")
+}
+
+model WarehouseWorkflowOperation {
+  businessId  String
+  operationId String
+  warehouseId String
+  actorId     String
+  kind        String
+  payload     String
+  entityId    String
+  lineId      String?
+  quantity    Int?
+  createdAt   DateTime @default(now())
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+
+  @@id([businessId, operationId])
+  @@index([businessId, warehouseId, kind, entityId])
+  @@map("warehouse_workflow_operations")
+}
+
+model OrderAllocationEvent {
+  id           String @id @default(cuid())
+  lineId       String
+  operationId  String
+  actorId      String
+  kind         String
+  quantity     Int
+  reason       String?
+  createdAt    DateTime @default(now())
+  line         FulfillmentOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  @@index([lineId, createdAt, id])
+  @@map("order_allocation_events")
 }
 
 model PaymentTerm {
@@ -503,6 +1001,9 @@ model Purchase {
 
   businessId String
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  // Null identifies a legacy purchase whose inventory effects already posted.
+  warehouseId String?
+  warehouse Warehouse? @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
 
   partyId String?
   party   Party?  @relation(fields: [partyId], references: [id])
@@ -513,9 +1014,14 @@ model Purchase {
   // Relationships
   items        PurchaseItem[]
   transactions Transaction[]
+  dropshipLines DropshipPurchaseLine[]
 
+  @@unique([id, businessId])
+  @@index([businessId, warehouseId])
   @@index([businessId, purchaseDate])
   @@index([partyId])
+  ediMessages EdiMessage[]
+
   @@map("purchases")
 }
 
@@ -533,7 +1039,9 @@ model PurchaseItem {
 
   productId String
   product   Product @relation(fields: [productId], references: [id])
+  dropshipLine DropshipPurchaseLine?
 
+  @@unique([id, purchaseId])
   @@map("purchase_items")
 }
 
@@ -554,6 +1062,7 @@ model Sale {
   saleNumber     Int           @default(autoincrement())
   saleDate       DateTime      @default(now())
   dueDate        DateTime?
+  collectionReviewRequestedAt DateTime?
   status         SaleStatus    @default(PENDING)
   subtotal       Decimal       @default(0)
   taxAmount      Decimal       @default(0)
@@ -571,6 +1080,10 @@ model Sale {
 
   businessId String
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  // Null identifies a legacy sale whose inventory effects already posted.
+  warehouseId String?
+  warehouse Warehouse? @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Cascade)
+  shipTo String?
 
   partyId String?
   party   Party?  @relation(fields: [partyId], references: [id])
@@ -584,10 +1097,110 @@ model Sale {
   items        SaleItem[]
   transactions Transaction[]
   returns      Return[]
+  dropshipLines DropshipPurchaseLine[]
+  channelOrder ChannelOrder?
 
+  @@unique([id, businessId])
+  @@index([businessId, warehouseId])
   @@index([businessId, saleDate])
   @@index([partyId])
+  ediMessages EdiMessage[]
+  formulaApplications FinanceFormulaApplication[]
+  portalPayments PortalPayment[]
+
   @@map("sales")
+}
+
+model CustomerPortalMember {
+  id          String @id @default(cuid())
+  businessId  String
+  partyId     String
+  authUserId  String
+  email       String
+  displayName String @default("")
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+  party       Party @relation(fields: [partyId, businessId], references: [id, businessId], onDelete: Restrict)
+  @@unique([businessId, authUserId])
+  @@index([businessId, partyId])
+  @@index([authUserId, revokedAt])
+  @@map("customer_portal_members")
+}
+
+model CustomerPortalInvite {
+  id          String @id @default(cuid())
+  businessId  String
+  partyId     String
+  email       String
+  tokenHash   String @unique
+  createdBy   String
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  acceptedAt  DateTime?
+  acceptedBy  String?
+  party       Party @relation(fields: [partyId, businessId], references: [id, businessId], onDelete: Restrict)
+  @@index([businessId, partyId, createdAt])
+  @@map("customer_portal_invites")
+}
+
+enum PortalPaymentStatus {
+  STARTING
+  OPEN
+  PENDING
+  PAID
+  CANCELLED
+  FAILED
+  REVIEW
+  REFUNDED
+}
+
+model PortalPayment {
+  id          String @id @default(cuid())
+  businessId  String
+  partyId     String
+  saleId      String
+  documentId  String
+  amountMinor Int
+  currency    String
+  live        Boolean
+  status      PortalPaymentStatus @default(STARTING)
+  sessionId   String? @unique
+  intentId    String? @unique
+  appliedAt   DateTime?
+  reviewReason String?
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+  updatedAt   DateTime @updatedAt
+  party       Party @relation(fields: [partyId, businessId], references: [id, businessId], onDelete: Restrict)
+  sale        Sale @relation(fields: [saleId, businessId], references: [id, businessId], onDelete: Restrict)
+  document    IssuedDocument @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  events      PortalPaymentEvent[]
+  refunds     PortalPaymentRefund[]
+  @@index([businessId, partyId, createdAt])
+  @@index([businessId, saleId, status])
+  @@map("portal_payments")
+}
+
+model PortalPaymentEvent {
+  providerId String @id
+  paymentId  String
+  kind       String
+  outcome    String
+  receivedAt DateTime @default(now())
+  payment    PortalPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  @@index([paymentId, receivedAt])
+  @@map("portal_payment_events")
+}
+
+model PortalPaymentRefund {
+  providerId String @id
+  paymentId  String
+  amountMinor Int
+  receivedAt DateTime @default(now())
+  payment    PortalPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  @@index([paymentId])
+  @@map("portal_payment_refunds")
 }
 
 model SaleItem {
@@ -597,15 +1210,70 @@ model SaleItem {
   totalPrice Decimal
   taxRate    Decimal @default(0)
   taxAmount  Decimal @default(0)
+  sourceAmounts Json?
+  formulaDiscountAmount Decimal? @db.Decimal(12, 2)
   discount   Decimal @default(0)
+  fulfillmentMode SaleLineMode @default(WAREHOUSE)
+  cancelledQuantity Int @default(0)
+  fulfillmentLineId String? @unique
+  fulfillmentLine FulfillmentOrderLine? @relation(fields: [fulfillmentLineId], references: [id], onDelete: SetNull)
 
   saleId String
   sale   Sale   @relation(fields: [saleId], references: [id], onDelete: Cascade)
 
   productId String
   product   Product @relation(fields: [productId], references: [id])
+  dropshipLines DropshipPurchaseLine[]
 
+  channelOrderLine ChannelOrderLine?
+  formulaApplication FinanceFormulaApplication?
+
+  @@unique([id, saleId])
   @@map("sale_items")
+}
+
+enum SaleLineMode {
+  WAREHOUSE
+  DROPSHIP
+}
+
+model DropshipPurchaseLine {
+  id             String @id @default(cuid())
+  businessId     String
+  saleId         String
+  saleItemId     String
+  purchaseId     String
+  purchaseItemId String @unique
+  ordered        Int
+  confirmed      Int @default(0)
+  released       Int @default(0)
+  dispatched     Int @default(0)
+  delivered      Int @default(0)
+  sale           Sale @relation(fields: [saleId, businessId], references: [id, businessId], onDelete: Cascade)
+  saleItem       SaleItem @relation(fields: [saleItemId, saleId], references: [id, saleId], onDelete: Cascade)
+  purchase       Purchase @relation(fields: [purchaseId, businessId], references: [id, businessId], onDelete: Cascade)
+  purchaseItem   PurchaseItem @relation(fields: [purchaseItemId, purchaseId], references: [id, purchaseId], onDelete: Cascade)
+  shipments      SupplierShipment[]
+
+  @@unique([purchaseItemId, purchaseId])
+  @@index([saleItemId])
+  @@index([purchaseId])
+  @@map("dropship_purchase_lines")
+}
+
+model SupplierShipment {
+  id             String @id @default(cuid())
+  dropshipLineId String
+  tracking       String
+  carrier        String
+  quantity       Int
+  delivered      Int @default(0)
+  shortQuantity  Int @default(0)
+  dispatchedAt   DateTime @default(now())
+  line           DropshipPurchaseLine @relation(fields: [dropshipLineId], references: [id], onDelete: Cascade)
+
+  @@unique([dropshipLineId, tracking])
+  @@map("supplier_shipments")
 }
 
 enum SaleStatus {
@@ -727,6 +1395,182 @@ model Return {
   business   Business @relation(fields: [businessId], references: [id])
 
   items ReturnItem[]
+  reportingCredit ReportingReturnCredit?
+
+  @@unique([id, businessId])
+}
+
+enum ReportingTagTarget {
+  CUSTOMER
+  VENDOR
+  ITEM
+  SALE
+  PURCHASE
+  FULFILLMENT_ORDER
+  REPLENISHMENT_ORDER
+  INVOICE
+  CREDIT
+}
+
+enum IntegrationAuthMethod {
+  API_KEY
+  DELEGATED
+}
+
+enum IntegrationConnectionStatus {
+  ACTIVE
+  PAUSED
+  AUTH_REQUIRED
+  DISCONNECTED
+}
+
+enum IntegrationHealth {
+  UNCHECKED
+  HEALTHY
+  FAILED
+}
+
+model IntegrationConnection {
+  id                String @id @default(uuid())
+  businessId        String
+  provider          String
+  externalAccountId String
+  accountLabel      String
+  authMethod        IntegrationAuthMethod
+  scopes            String[]
+  status            IntegrationConnectionStatus @default(ACTIVE)
+  generation        Int @default(1)
+  expiresAt         DateTime?
+  health            IntegrationHealth @default(UNCHECKED)
+  lastCheckedAt     DateTime?
+  lastErrorCode     String?
+  connectedBy       String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  business          Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  credential        IntegrationCredential?
+  authorizations    IntegrationAuthorization[]
+  salesChannels     SalesChannel[]
+  shopifySync       ShopifySync?
+
+  @@unique([id, businessId])
+  @@unique([businessId, provider, externalAccountId])
+  @@index([businessId, status])
+  @@map("integration_connections")
+}
+
+model IntegrationCredential {
+  id           String @id @default(uuid())
+  connectionId String
+  businessId   String
+  sealed       Json?
+  version      Int @default(1)
+  updatedAt    DateTime @updatedAt
+  erasedAt     DateTime?
+  connection   IntegrationConnection @relation(fields: [connectionId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([connectionId, businessId])
+  @@map("integration_credentials")
+}
+
+model IntegrationAuthorization {
+  id               String @id @default(uuid())
+  businessId       String
+  provider         String
+  initiatedBy      String
+  connectionId     String?
+  targetGeneration Int?
+  accountHint      String
+  scopes           String[]
+  stateHash        String @unique
+  sealedState      Json?
+  expiresAt        DateTime
+  usedAt           DateTime?
+  createdAt        DateTime @default(now())
+  business         Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  connection       IntegrationConnection? @relation(fields: [connectionId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@index([businessId, initiatedBy, expiresAt])
+  @@map("integration_authorizations")
+}
+
+model ReportingTagCategory {
+  id         String @id
+  businessId String
+  name       String
+  nameKey    String
+  multiple   Boolean @default(false)
+  required   Boolean @default(false)
+  version    Int @default(1)
+  targets    ReportingTagTarget[]
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  values     ReportingTagValue[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, nameKey])
+  @@map("reporting_tag_categories")
+}
+
+model ReportingTagValue {
+  id         String @id
+  businessId String
+  categoryId String
+  name       String
+  nameKey    String
+  version    Int @default(1)
+  archivedAt DateTime?
+  category   ReportingTagCategory @relation(fields: [categoryId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([categoryId, nameKey])
+  @@index([businessId, categoryId])
+  @@map("reporting_tag_values")
+}
+
+model ReportingTagSet {
+  id          String @id @default(cuid())
+  businessId  String
+  target      ReportingTagTarget
+  recordId    String
+  version     Int
+  selections  Json
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  revisions   ReportingTagRevision[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, target, recordId])
+  @@map("reporting_tag_sets")
+}
+
+model ReportingTagRevision {
+  id          String @id @default(cuid())
+  businessId  String
+  setId       String
+  version     Int
+  selections  Json
+  operationId String
+  request     String
+  actorId     String
+  createdAt   DateTime @default(now())
+  tagSet      ReportingTagSet @relation(fields: [setId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([setId, version])
+  @@unique([businessId, operationId])
+  @@map("reporting_tag_revisions")
+}
+
+// A reporting valuation based on an approved legacy return.
+model ReportingReturnCredit {
+  returnId   String @id
+  businessId String
+  amount     Decimal
+  currency   String
+  recordedAt DateTime @default(now())
+  recordedBy String
+  source     Return @relation(fields: [returnId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([returnId, businessId])
+  @@index([businessId, recordedAt])
+  @@map("reporting_return_credits")
 }
 
 enum ReturnStatus {
@@ -878,6 +1722,577 @@ enum CashflowType {
 // NOTIFICATIONS & ALERTS
 // ============================================
 
+enum ExternalTabMode {
+  LINK
+  EMBED
+}
+
+enum ExternalTabCapability {
+  VIEW
+  RECEIVE
+  PACK
+  TRANSFER
+}
+
+model ExternalTab {
+  id          String @id
+  businessId  String
+  label       String
+  destination String
+  mode        ExternalTabMode
+  enabled     Boolean @default(true)
+  position    Int
+  revision    Int @default(1)
+  allMembers  Boolean @default(false)
+  roles       UserRole[]
+  memberIds   String[]
+  warehouseId String?
+  capability  ExternalTabCapability?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  removedAt   DateTime?
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  warehouse   Warehouse? @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@index([businessId, removedAt, position])
+  @@map("external_tabs")
+}
+
+enum ChannelOrderState {
+  OPEN
+  CANCEL_PENDING
+  CANCELLED
+}
+
+enum ChannelInboxStatus {
+  PENDING
+  APPLIED
+  IGNORED
+  EXCEPTION
+  DISCARDED
+}
+
+model SalesChannel {
+  id             String @id
+  businessId     String
+  connectionId   String?
+  name           String
+  key            String
+  customerId     String
+  operatorAuthId String
+  statusAliases  Json @default("{}")
+  reconciledAt   DateTime?
+  reconciliationError String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  queue          IntegrationQueue @relation(fields: [id, businessId], references: [id, businessId], onDelete: Restrict)
+  connection     IntegrationConnection? @relation(fields: [connectionId, businessId], references: [id, businessId], onDelete: Restrict)
+  customer       Party @relation(fields: [customerId, businessId], references: [id, businessId], onDelete: Restrict)
+  skus           ChannelSku[]
+  locations      ChannelLocation[]
+  orders         ChannelOrder[]
+  inbox          ChannelInbox[]
+  stock          ChannelStock[]
+  shopifySync    ShopifySync?
+  shopifyShipments ShopifyShipment[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, key])
+  @@map("sales_channels")
+}
+
+model ChannelSku {
+  channelId   String
+  businessId  String
+  externalSku String
+  productId   String
+  channel     SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+  product     Product @relation(fields: [productId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@id([channelId, externalSku])
+  @@unique([channelId, productId])
+  @@map("channel_skus")
+}
+
+model ChannelLocation {
+  channelId          String
+  businessId         String
+  externalLocationId String
+  warehouseId        String
+  buffer             Int @default(0)
+  quota              Int?
+  channel            SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+  warehouse          Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@id([channelId, externalLocationId])
+  @@unique([channelId, warehouseId])
+  @@map("channel_locations")
+}
+
+model ChannelOrder {
+  id                String @id @default(uuid())
+  businessId        String
+  channelId         String
+  externalOrderId   String
+  externalLocationId String?
+  saleId            String? @unique
+  orderId           String? @unique
+  lastRevision      Int
+  lastDigest        String
+  snapshotDigest    String?
+  sourceStatus      String
+  currency          String?
+  state             ChannelOrderState @default(OPEN)
+  updatedAt         DateTime @updatedAt
+  channel           SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+  sale              Sale? @relation(fields: [saleId, businessId], references: [id, businessId], onDelete: Restrict)
+  order             FulfillmentOrder? @relation(fields: [orderId, businessId], references: [id, businessId], onDelete: Restrict)
+  lines             ChannelOrderLine[]
+
+  @@unique([channelId, externalOrderId])
+  @@unique([saleId, businessId])
+  @@unique([orderId, businessId])
+  @@unique([id, saleId])
+  @@index([businessId, channelId, updatedAt])
+  @@map("channel_orders")
+}
+
+model ChannelOrderLine {
+  orderLinkId    String
+  saleId         String
+  saleItemId     String @unique
+  externalLineId String
+  externalSku    String
+  orderLink      ChannelOrder @relation(fields: [orderLinkId, saleId], references: [id, saleId], onDelete: Restrict)
+  saleItem       SaleItem @relation(fields: [saleItemId, saleId], references: [id, saleId], onDelete: Restrict)
+
+  @@id([orderLinkId, externalLineId])
+  @@unique([saleItemId, saleId])
+  @@map("channel_order_lines")
+}
+
+model ChannelInbox {
+  id              String @id @default(uuid())
+  businessId      String
+  channelId       String
+  externalEventId String
+  externalOrderId String
+  revision        Int
+  digest          String
+  payload         Json
+  providerUpdatedAt DateTime?
+  providerSnapshot Json?
+  status          ChannelInboxStatus @default(PENDING)
+  code            String?
+  message         String?
+  attempts        Int @default(0)
+  receivedAt      DateTime @default(now())
+  processedAt     DateTime?
+  channel         SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([channelId, externalEventId])
+  @@index([status, receivedAt])
+  @@index([businessId, channelId, externalOrderId])
+  @@index([channelId, externalOrderId, providerUpdatedAt])
+  @@map("channel_inbox")
+}
+
+model ChannelStock {
+  id                 String @id @default(uuid())
+  businessId         String
+  channelId          String
+  externalSku        String
+  externalLocationId String
+  productId          String
+  warehouseId        String
+  quantity           Int
+  version            Int @default(1)
+  computedAt         DateTime @default(now())
+  channel            SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([channelId, externalSku, externalLocationId])
+  @@map("channel_stock")
+}
+
+model ShopifySync {
+  channelId      String @id
+  businessId     String
+  connectionId   String @unique
+  watermark      DateTime?
+  windowFrom     DateTime?
+  windowEnd      DateTime?
+  cursor         String?
+  pollVersion    Int @default(0)
+  lastSweepAt    DateTime?
+  nextPollAt     DateTime @default(now())
+  lastPollAt     DateTime?
+  pollError      String?
+  inventoryOn    Boolean @default(false)
+  shipmentsOn    Boolean @default(false)
+  channel        SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+  connection     IntegrationConnection @relation(fields: [connectionId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([channelId, businessId])
+  @@unique([connectionId, businessId])
+  @@index([nextPollAt])
+  @@map("shopify_sync")
+}
+
+model ShopifyShipment {
+  channelId     String
+  businessId    String
+  packageId     String
+  fulfillmentId String?
+  initialTracking String
+  state         String
+  updatedAt     DateTime @updatedAt
+  channel       SalesChannel @relation(fields: [channelId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@id([channelId, packageId])
+  @@unique([channelId, fulfillmentId])
+  @@map("shopify_shipments")
+}
+
+model IntegrationEvent {
+  id          String   @id @default(uuid())
+  businessId  String
+  warehouseId String
+  operationId String
+  type        String
+  version     Int      @default(1)
+  entityId    String
+  orderId     String
+  occurredAt  DateTime @default(now())
+  payload     Json?
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  warehouse   Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+  jobs        IntegrationJob[]
+  nativePushTickets NativePushTicket[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, type, operationId])
+  @@index([businessId, occurredAt])
+  @@map("integration_events")
+}
+
+model IntegrationQueue {
+  id          String   @id @default(uuid())
+  businessId  String
+  paused      Boolean  @default(false)
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  webhook     WebhookSubscription?
+  salesChannel SalesChannel?
+  ediPartner EdiPartner?
+  automationVersion AutomationVersion?
+  nativePush NativePushSubscription?
+  jobs        IntegrationJob[]
+
+  @@unique([id, businessId])
+  @@index([businessId])
+  @@map("integration_queues")
+}
+
+model WebhookSubscription {
+  id             String   @id
+  businessId     String
+  warehouseId    String
+  name           String
+  destination    String
+  eventTypes     String[]
+  orderIdFilter  String?
+  delaySeconds   Int     @default(0)
+  sealedSecret   Json
+  operatorAuthId String
+  alertEmail     String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  queue          IntegrationQueue @relation(fields: [id, businessId], references: [id, businessId], onDelete: Restrict)
+  warehouse      Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([id, businessId])
+  @@index([businessId, warehouseId])
+  @@map("webhook_subscriptions")
+}
+
+enum IntegrationJobStatus {
+  READY
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+model IntegrationJob {
+  id           String @id @default(uuid())
+  businessId   String
+  queueId      String
+  eventId      String
+  kind         String
+  status       IntegrationJobStatus @default(READY)
+  nextRunAt    DateTime @default(now())
+  leaseUntil   DateTime?
+  leaseToken   String?
+  cycle        Int @default(1)
+  attemptsUsed Int @default(0)
+  resultCode   String?
+  createdAt    DateTime @default(now())
+  queue        IntegrationQueue @relation(fields: [queueId, businessId], references: [id, businessId], onDelete: Restrict)
+  event        IntegrationEvent @relation(fields: [eventId, businessId], references: [id, businessId], onDelete: Restrict)
+  attempts     IntegrationJobAttempt[]
+
+  @@unique([queueId, eventId, kind])
+  @@index([status, nextRunAt])
+  @@index([status, leaseUntil])
+  @@index([businessId, queueId, createdAt])
+  @@map("integration_jobs")
+}
+
+model IntegrationJobAttempt {
+  id         String @id @default(uuid())
+  jobId      String
+  cycle      Int
+  startedAt  DateTime @default(now())
+  finishedAt DateTime?
+  status     String @default("RUNNING")
+  code       String?
+  httpStatus Int?
+  job        IntegrationJob @relation(fields: [jobId], references: [id], onDelete: Restrict)
+
+  @@index([jobId, startedAt])
+  @@map("integration_job_attempts")
+}
+
+enum EdiDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum EdiState {
+  DRAFT
+  QUEUED
+  APPLIED
+  DUPLICATE
+  AWAITING_ACK
+  ACKNOWLEDGED
+  REJECTED
+  ACK_TIMEOUT
+  EXCEPTION
+}
+
+model EdiPartner {
+  id             String @id
+  businessId     String
+  warehouseId    String
+  customerId     String
+  vendorId       String?
+  name           String
+  senderId       String
+  receiverId     String
+  locationCode   String
+  transport      String @default("LOCAL_FIXTURE")
+  ackSeconds     Int
+  mappingVersion Int @default(1)
+  createdAt      DateTime @default(now())
+  queue          IntegrationQueue @relation(fields: [id, businessId], references: [id, businessId], onDelete: Restrict)
+  warehouse      Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+  mappings       EdiMapping[]
+  messages       EdiMessage[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, senderId, receiverId])
+  @@map("edi_partners")
+}
+
+model EdiMapping {
+  partnerId  String
+  businessId String
+  version    Int
+  items      Json
+  createdBy  String
+  createdAt  DateTime @default(now())
+  partner    EdiPartner @relation(fields: [partnerId, businessId], references: [id, businessId], onDelete: Restrict)
+  messages   EdiMessage[]
+
+  @@id([partnerId, businessId, version])
+  @@map("edi_mappings")
+}
+
+model EdiMessage {
+  id              String @id @default(uuid())
+  businessId      String
+  partnerId       String
+  direction       EdiDirection
+  kind            String
+  controlId       String
+  documentRef     String
+  mappingVersion  Int
+  processVersion  Int
+  state           EdiState
+  code            String?
+  digest          String
+  contentDigest   String?
+  summary         Json?
+  raw             String?
+  rawExpiresAt    DateTime
+  operatorAuthId  String
+  saleId          String?
+  purchaseId      String?
+  invoiceId       String?
+  packageId       String?
+  approvedAt      DateTime?
+  sentAt          DateTime?
+  ackDueAt        DateTime?
+  acknowledgedAt  DateTime?
+  createdAt       DateTime @default(now())
+  partner         EdiPartner @relation(fields: [partnerId, businessId], references: [id, businessId], onDelete: Restrict)
+  mapping         EdiMapping @relation(fields: [partnerId, businessId, mappingVersion], references: [partnerId, businessId, version], onDelete: Restrict)
+  history         EdiHistory[]
+  receipt         EdiFixtureReceipt?
+  sale            Sale? @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  purchase        Purchase? @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  invoice         IssuedDocument? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  package         WarehousePackage? @relation(fields: [packageId], references: [id], onDelete: Restrict)
+
+  @@unique([id, businessId])
+  @@unique([partnerId, direction, controlId])
+  @@index([businessId, partnerId, createdAt])
+  @@index([partnerId, direction, kind, documentRef, state])
+  @@index([rawExpiresAt])
+  @@map("edi_messages")
+}
+
+model EdiHistory {
+  id          String @id @default(uuid())
+  businessId  String
+  messageId   String
+  code        String
+  version     Int
+  actorAuthId String?
+  relatedId   String?
+  occurredAt  DateTime @default(now())
+  message     EdiMessage @relation(fields: [messageId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@index([messageId, occurredAt])
+  @@map("edi_history")
+}
+
+model EdiFixtureReceipt {
+  messageId    String @id
+  businessId   String
+  digest       String
+  transmissions Int @default(1)
+  receivedAt   DateTime @default(now())
+  message      EdiMessage @relation(fields: [messageId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([messageId, businessId])
+  @@map("edi_fixture_receipts")
+}
+
+enum AutomationState {
+  DRAFT
+  ENABLED
+  DISABLED
+}
+
+model AutomationRule {
+  id             String @id @default(uuid())
+  businessId     String
+  name           String
+  state          AutomationState @default(DRAFT)
+  currentVersion Int @default(1)
+  updatedAt      DateTime @updatedAt
+  business       Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  versions       AutomationVersion[]
+
+  @@unique([id, businessId])
+  @@index([businessId, state])
+  @@map("automation_rules")
+}
+
+model AutomationVersion {
+  id             String @id
+  ruleId         String
+  businessId     String
+  version        Int
+  warehouseId    String
+  trigger        String
+  definition     Json
+  operatorAuthId String
+  createdAt      DateTime @default(now())
+  nextRunAt      DateTime?
+  rule           AutomationRule @relation(fields: [ruleId, businessId], references: [id, businessId], onDelete: Restrict)
+  queue          IntegrationQueue @relation(fields: [id, businessId], references: [id, businessId], onDelete: Restrict)
+  warehouse      Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  @@unique([id, businessId])
+  @@unique([ruleId, version])
+  @@index([businessId, warehouseId, trigger])
+  @@index([nextRunAt])
+  @@map("automation_versions")
+}
+
+enum FinanceFormulaPurpose {
+  DISCOUNT
+  OVERDUE_FEE
+}
+
+model FinanceFormula {
+  id            String @id @default(uuid())
+  businessId    String
+  warehouseId   String
+  purpose       FinanceFormulaPurpose
+  latestVersion Int @default(1)
+  activeVersion Int?
+  updatedAt     DateTime @updatedAt
+  business      Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  warehouse     Warehouse @relation(fields: [warehouseId, businessId], references: [id, businessId], onDelete: Restrict)
+  versions      FinanceFormulaVersion[]
+
+  @@unique([id, businessId])
+  @@unique([businessId, warehouseId, purpose])
+  @@map("finance_formulas")
+}
+
+model FinanceFormulaVersion {
+  id          String @id @default(uuid())
+  formulaId   String
+  businessId  String
+  version     Int
+  definition  Json
+  authorId    String
+  createdAt   DateTime @default(now())
+  publishedAt DateTime?
+  formula     FinanceFormula @relation(fields: [formulaId, businessId], references: [id, businessId], onDelete: Restrict)
+  applications FinanceFormulaApplication[]
+
+  @@unique([id, businessId])
+  @@unique([formulaId, version])
+  @@map("finance_formula_versions")
+}
+
+model FinanceFormulaApplication {
+  id               String @id @default(uuid())
+  businessId       String
+  formulaVersionId String
+  saleId           String
+  saleItemId       String? @unique
+  period           String?
+  purpose          FinanceFormulaPurpose
+  inputs           Json
+  amount           Decimal @db.Decimal(12, 2)
+  paidAmount       Decimal @default(0) @db.Decimal(12, 2)
+  source           String
+  actorId          String
+  createdAt        DateTime @default(now())
+  version          FinanceFormulaVersion @relation(fields: [formulaVersionId, businessId], references: [id, businessId], onDelete: Restrict)
+  sale             Sale @relation(fields: [saleId, businessId], references: [id, businessId], onDelete: Restrict)
+  saleItem         SaleItem? @relation(fields: [saleItemId, saleId], references: [id, saleId], onDelete: Restrict)
+
+  @@unique([saleItemId, saleId])
+  @@unique([saleId, period])
+  @@index([businessId, formulaVersionId, createdAt])
+  @@map("finance_formula_applications")
+}
+
 model Notification {
   id        String           @id @default(cuid())
   title     String
@@ -885,6 +2300,7 @@ model Notification {
   type      NotificationType
   priority  Priority         @default(MEDIUM)
   isRead    Boolean          @default(false)
+  administratorOnly Boolean @default(false)
   data      Json? // Additional data for the notification
   createdAt DateTime         @default(now())
   readAt    DateTime?

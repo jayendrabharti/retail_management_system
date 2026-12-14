@@ -2,7 +2,7 @@
 
 import prisma from "@/prisma/client";
 import { Draft } from "@prisma/client";
-import { getCurrentBusinessId } from "./businesses";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
 
@@ -37,10 +37,7 @@ export const getDraftsAction = async (
   offset?: number,
 ): Promise<DraftsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const whereClause: any = {
       businessId,
@@ -72,10 +69,7 @@ export const createDraftAction = async (
   draftData: CreateDraftData,
 ): Promise<DraftResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Set default expiry to 30 days if not provided
     const defaultExpiry = new Date();
@@ -107,10 +101,11 @@ export const updateDraftAction = async (
   draftData: UpdateDraftData,
 ): Promise<DraftResult> => {
   try {
+    const { businessId } = await requireLegacyWarehouse();
     const { id, ...updateData } = draftData;
 
     const draft = await prisma.draft.update({
-      where: { id },
+      where: { id, businessId },
       data: updateData,
     });
 
@@ -130,8 +125,9 @@ export const updateDraftAction = async (
 // Get draft by ID
 export const getDraftByIdAction = async (id: string): Promise<DraftResult> => {
   try {
+    const { businessId } = await requireLegacyWarehouse();
     const draft = await prisma.draft.findUnique({
-      where: { id },
+      where: { id, businessId },
     });
 
     return {
@@ -149,8 +145,9 @@ export const getDraftByIdAction = async (id: string): Promise<DraftResult> => {
 // Delete draft
 export const deleteDraftAction = async (id: string): Promise<DraftResult> => {
   try {
+    const { businessId } = await requireLegacyWarehouse();
     const draft = await prisma.draft.delete({
-      where: { id },
+      where: { id, businessId },
     });
 
     revalidatePath("/drafts");
@@ -171,10 +168,7 @@ export const getDraftsByTypeAction = async (
   type: string,
 ): Promise<DraftsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const drafts = await prisma.draft.findMany({
       where: {
@@ -201,10 +195,7 @@ export const saveSaleDraftAction = async (
   saleData: any,
 ): Promise<DraftResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Check if a draft already exists for this sale
     const existingDraft = await prisma.draft.findFirst({
@@ -257,10 +248,7 @@ export const savePurchaseDraftAction = async (
   purchaseData: any,
 ): Promise<DraftResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Check if a draft already exists for this purchase
     const existingDraft = await prisma.draft.findFirst({
@@ -313,10 +301,7 @@ export const saveQuotationDraftAction = async (
   quotationData: any,
 ): Promise<DraftResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Check if a draft already exists for this quotation
     const existingDraft = await prisma.draft.findFirst({
@@ -370,8 +355,11 @@ export const cleanExpiredDraftsAction = async (): Promise<{
   errorMessage: string | null;
 }> => {
   try {
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required");
     const result = await prisma.draft.deleteMany({
       where: {
+        businessId,
         expiresAt: {
           lt: new Date(),
         },
@@ -397,10 +385,7 @@ export const autoSaveDraftAction = async (
   tempId?: string,
 ): Promise<DraftResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Use tempId or generate one based on data structure
     const identifier = tempId || data.id || `temp_${Date.now()}`;

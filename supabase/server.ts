@@ -1,4 +1,4 @@
-"use server";
+import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
@@ -8,7 +8,6 @@ export async function createSupabaseClient() {
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    // process.env.NEXT_PUBLIC_SUPABASE_SECRET_ROLE_KEY!,
     {
       cookies: {
         getAll() {
@@ -24,11 +23,4 @@ export async function createSupabaseClient() {
       },
     }
   );
-}
-
-export async function getUser() {
-  const { auth } = await createSupabaseClient();
-  const user = (await auth.getUser()).data.user;
-
-  return user;
 }

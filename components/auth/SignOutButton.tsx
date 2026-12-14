@@ -2,18 +2,20 @@
 import { Loader2Icon, LogOutIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { Button } from "../ui/button";
 import { createSupabaseClient } from "@/supabase/client";
 import { getErrorMessage } from "@/utils/utils";
 import { toast } from "sonner";
+import { removeCurrentBusinessId } from "@/actions/businesses";
+import { notifyWarehouseContextChange } from "@/lib/warehouse-browser-state";
 
 export default function SignOutButton({
   className = "",
+  returnTo = "/login",
 }: {
   className?: string;
+  returnTo?: "/login" | "/staff";
 }) {
-  const router = useRouter();
   const [signingOut, startSignOut] = useTransition();
   const supabase = createSupabaseClient();
 
@@ -25,9 +27,9 @@ export default function SignOutButton({
           if (error) {
             toast.error(getErrorMessage(error));
           } else {
-            router.push("/login");
-            toast.success("Signed out !!");
-            await supabase.auth.refreshSession();
+            notifyWarehouseContextChange();
+            try { await removeCurrentBusinessId(); }
+            finally { window.location.replace(returnTo); }
           }
         });
       }}

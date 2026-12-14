@@ -1,13 +1,14 @@
 "use client";
 import {
-  createBusinessAction,
   deleteBusinessAction,
+  ensureInitialBusinessAction,
   getBusinessesAction,
   getCurrentBusinessId,
   setCurrentBusinessId,
   updateBusinessAction,
 } from "@/actions/businesses";
 import { Business } from "@prisma/client";
+import { notifyWarehouseContextChange } from "@/lib/warehouse-browser-state";
 import { useRouter } from "next/navigation";
 import {
   createContext,
@@ -71,7 +72,7 @@ export function BusinessProvider({
           // Get current business ID from secure cookies
           const currentBusinessId = await getCurrentBusinessId();
 
-          // Fetch all businesses owned by the current user
+          // Fetch all businesses the current user can select.
           const { data: businesses, errorMessage: businessesError } =
             await getBusinessesAction();
 
@@ -93,10 +94,7 @@ export function BusinessProvider({
 
           // Auto-create default business for new users
           if (businesses.length === 0) {
-            const { data: newBusiness, errorMessage } =
-              await createBusinessAction({
-                name: "My Business",
-              });
+            const { data: newBusiness, errorMessage } = await ensureInitialBusinessAction();
 
             if (errorMessage) {
               console.error("Error creating business:", errorMessage);
@@ -173,6 +171,7 @@ export function BusinessProvider({
 
   const switchBusinessId = async ({ id }: { id: string }) => {
     await setCurrentBusinessId({ id: id });
+    if (id !== businessId) notifyWarehouseContextChange();
     setBusinessId(id);
     router.refresh();
   };
@@ -186,6 +185,7 @@ export function BusinessProvider({
     const { errorMessage } = await deleteBusinessAction({ id: id });
     if (errorMessage) {
       toast.error(errorMessage);
+      return;
     } else {
       toast.success("Deleted Business Successfully !!");
     }

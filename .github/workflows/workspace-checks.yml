@@ -1,0 +1,60 @@
+name: Workspace checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: seed_workspace
+          POSTGRES_PASSWORD: synthetic-ci-password
+          POSTGRES_DB: seed_enhancement
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U seed_workspace -d seed_enhancement"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 8
+    env:
+      DATABASE_URL: postgresql://seed_workspace:synthetic-ci-password@127.0.0.1:55439/seed_enhancement?schema=public
+      DIRECT_URL: postgresql://seed_workspace:synthetic-ci-password@127.0.0.1:55439/seed_enhancement?schema=public
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:55431
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: local-build-placeholder
+      SUPABASE_SECRET_ROLE_KEY: local-build-placeholder
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Identify the disposable database
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U seed_workspace -d seed_enhancement
+          -c "ALTER DATABASE seed_enhancement SET seed.workspace = 'seed-enhancement-v1';"
+      - run: npm run db:migrate
+      - run: npm run lint
+      - name: Run PostgreSQL and provider fixture tests
+        shell: bash
+        run: |
+          suites=()
+          for suite in tests/workspace*.test.cjs; do
+            case "$suite" in
+              *-native.test.cjs|*-provider.test.cjs|*-webhooks.test.cjs) continue ;;
+            esac
+            suites+=("$suite")
+          done
+          node --test --test-concurrency=1 "${suites[@]}"
+      - run: npm run build
+      - run: npm run typecheck

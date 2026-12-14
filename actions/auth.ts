@@ -1,11 +1,11 @@
 "use server";
 
-import { createSupabaseClient, getUser } from "../supabase/server";
+import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { SignUpFormData } from "@/types/auth";
-import nodemailer from "nodemailer";
-import { createSupabaseAdminClient } from "@/supabase/admin";
 import prisma from "@/prisma/client";
+import { appOrigin } from "@/lib/app-origin";
+import { z } from "zod";
 
 /**
  * Authentication Server Actions - Critical Security Component
@@ -44,7 +44,7 @@ export const signUpAction = async (formData: SignUpFormData) => {
 
     const { auth } = await createSupabaseClient();
 
-    const { data, error } = await auth.signInWithOtp({
+    const { error } = await auth.signInWithOtp({
       phone: normalizedPhone,
       options: {
         channel: "sms",
@@ -61,7 +61,7 @@ export const signUpAction = async (formData: SignUpFormData) => {
       throw error;
     }
 
-    return { data: data, errorMessage: null };
+    return { errorMessage: null };
   } catch (error) {
     return { data: null, errorMessage: getErrorMessage(error) };
   }
@@ -133,7 +133,7 @@ export const verifyPhoneOtpAction = async (formData: {
       }
     });
 
-    return { data: data, errorMessage: null };
+    return { errorMessage: null };
   } catch (error) {
     return { data: null, errorMessage: getErrorMessage(error) };
   }
@@ -146,15 +146,19 @@ export const verifyEmailOtpAction = async (formData: {
   try {
     const { auth } = await createSupabaseClient();
 
-    const { data, error } = await auth.verifyOtp({
-      email: formData.email,
+    const email = emailAddress.safeParse(formData?.email);
+    if (!email.success || !/^\d{6}$/.test(formData?.otp ?? "")) {
+      throw new Error("Enter a valid email address and six-digit code.");
+    }
+    const { error } = await auth.verifyOtp({
+      email: email.data,
       token: formData.otp,
       type: "email",
     });
 
     if (error) throw error;
 
-    return { data: data, errorMessage: null };
+    return { errorMessage: null };
   } catch (error) {
     return { errorMessage: getErrorMessage(error) };
   }
@@ -183,8 +187,8 @@ export const loginAction = async (formData: LogInData) => {
 
     const { auth } = await createSupabaseClient();
 
-    const { data, error } = await auth.signInWithOtp({
-      ...formData,
+    const { error } = await auth.signInWithOtp({
+      ...("email" in formData ? { email: formData.email } : { phone: formData.phone }),
       options: {
         shouldCreateUser: false, // Only allow existing users to login
       },
@@ -195,7 +199,7 @@ export const loginAction = async (formData: LogInData) => {
       throw error;
     }
 
-    return { data: data, errorMessage: null };
+    return { errorMessage: null };
   } catch (error) {
     return { data: null, errorMessage: getErrorMessage(error) };
   }
@@ -214,86 +218,44 @@ export const signOutAction = async () => {
   }
 };
 
-export const updateUserAction = async (data: unknown) => {
+const emailAddress = z.string().trim().toLowerCase().max(254).pipe(z.email());
+const profileMetadata = z.strictObject({
+  full_name: z.string().trim().min(1).max(150).optional(),
+  image: z.string().max(2048).pipe(z.httpUrl()).optional(),
+});
+
+async function profileSession() {
+  const { auth } = await createSupabaseClient();
+  const { data: { user }, error } = await auth.getUser();
+  if (error || !user) throw new Error("Sign in to edit your profile.");
+  const account = await prisma.user.findUnique({ where: { userId: user.id }, select: { isActive: true } });
+  if (!account?.isActive) throw new Error("An active staff account is required.");
+  return { auth, user };
+}
+
+export const updateUserAction = async (input: unknown) => {
   try {
-    const { auth } = await createSupabaseClient();
-
-    const { data: userData, error } = await auth.updateUser({
-      data: data!,
-    });
-
+    const { auth } = await profileSession();
+    const metadata = profileMetadata.safeParse(input);
+    if (!metadata.success || !Object.values(metadata.data).some(Boolean)) throw new Error("Enter valid profile details.");
+    const { error } = await auth.updateUser({ data: metadata.data });
     if (error) throw error;
-    return { data: userData, errorMessage: null };
+    return { errorMessage: null };
   } catch (error) {
-    return { data: null, errorMessage: getErrorMessage(error) };
+    return { errorMessage: getErrorMessage(error) };
   }
 };
 
-export const sendNewEmailVerificationOTPAction = async (data: {
-  email: string;
-}) => {
-  const supabaseAdmin = await createSupabaseAdminClient();
-  const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-      user: process.env.GMAIL_USER,
-      pass: process.env.GMAIL_PASS,
-    },
-  });
-
-  const { email } = data;
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
+export const requestProfileEmailChangeAction = async (input: unknown) => {
   try {
-    const mailOptions = {
-      from: process.env.GMAIL_USER,
-      to: email,
-      subject: "Your Verification OTP",
-      text: `Your OTP is: ${otp}`,
-    };
-
-    await transporter.sendMail(mailOptions);
-
-    const { error } = await supabaseAdmin.auth.updateUser({
-      data: { email_otp: otp },
-    });
+    const { auth, user } = await profileSession();
+    const email = emailAddress.safeParse(input);
+    if (!email.success) throw new Error("Enter a valid email address.");
+    if (email.data === user.email?.toLowerCase()) throw new Error("Enter a different email address.");
+    const { error } = await auth.updateUser({ email: email.data }, { emailRedirectTo: appOrigin() + "/auth/callback" });
     if (error) throw error;
-
-    return { data: "Email sent", errorMessage: null };
+    return { errorMessage: null };
   } catch (error) {
-    return { data: null, errorMessage: getErrorMessage(error) };
-  }
-};
-
-export const verifyNewEmailAction = async (formData: {
-  email: string;
-  otp: string;
-}) => {
-  const supabaseAdmin = await createSupabaseAdminClient();
-  const user = await getUser();
-  const { email } = formData;
-  const otp = user?.user_metadata?.email_otp;
-  try {
-    if (formData.otp !== otp) {
-      throw new Error("Invalid OTP");
-    }
-
-    if (user) {
-      const { error } = await supabaseAdmin.auth.admin.updateUserById(user.id, {
-        email: email,
-        user_metadata: {
-          email: email,
-          email_verified: true,
-        },
-      });
-      if (error) throw error;
-    }
-
-    if (email.includes("@gmail.com")) {
-      await supabaseAdmin.auth.linkIdentity({ provider: "google" });
-    }
-    return { data: "Email verified", errorMessage: null };
-  } catch (error) {
-    return { data: null, errorMessage: getErrorMessage(error) };
+    return { errorMessage: getErrorMessage(error) };
   }
 };

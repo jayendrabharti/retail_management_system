@@ -1,10 +1,11 @@
-"use server";
+import "server-only";
 
 import prisma from "@/prisma/client";
 import { User, UserRole } from "@prisma/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
+import { resolveWarehouseActor } from "@/lib/warehouse-access";
 
 // Types
 interface CreateUserData {
@@ -51,33 +52,29 @@ interface UsersResult {
   errorMessage: string | null;
 }
 
+async function requireActiveUser() {
+  const { auth } = await createSupabaseClient();
+  const { data: { user }, error } = await auth.getUser();
+  if (error || !user) throw new Error("Sign in to access user records");
+  const actor = await prisma.user.findUnique({ where: { userId: user.id } });
+  if (!actor?.isActive) throw new Error("User access denied");
+  return actor;
+}
+
+async function requirePlatformAdmin() {
+  const actor = await requireActiveUser();
+  if (actor.role !== "SUPER_ADMIN") throw new Error("User access denied");
+}
+
 // Get current user
 export const getCurrentUserAction = async (): Promise<UserResult> => {
   try {
-    const supabase = await createSupabaseClient();
-    const {
-      data: { user: authUser },
-    } = await supabase.auth.getUser();
-
-    if (!authUser) {
-      throw new Error("No authenticated user found");
-    }
-
+    const actor = await requireActiveUser();
     const user = await prisma.user.findUnique({
-      where: { userId: authUser.id },
-      include: {
-        businessUsers: {
-          include: {
-            business: true,
-          },
-        },
-        ownedBusinesses: true,
-      },
+      where: { id: actor.id },
+      include: { businessUsers: { where: { isActive: true, business: { isActive: true } }, include: { business: true } },
+        ownedBusinesses: { where: { isActive: true } } },
     });
-
-    if (!user) {
-      throw new Error("User not found in database");
-    }
 
     return {
       data: user,
@@ -96,6 +93,7 @@ export const createUserAction = async (
   userData: CreateUserData,
 ): Promise<UserResult> => {
   try {
+    await requirePlatformAdmin();
     const user = await prisma.user.create({
       data: {
         ...userData,
@@ -121,6 +119,7 @@ export const updateUserAction = async (
   userData: UpdateUserData,
 ): Promise<UserResult> => {
   try {
+    await requirePlatformAdmin();
     const { id, ...updateData } = userData;
 
     const user = await prisma.user.update({
@@ -144,6 +143,8 @@ export const updateUserAction = async (
 // Get user by ID
 export const getUserByIdAction = async (id: string): Promise<UserResult> => {
   try {
+    const actor = await requireActiveUser();
+    if (actor.id !== id && actor.role !== "SUPER_ADMIN") throw new Error("User access denied");
     const user = await prisma.user.findUnique({
       where: { id },
       include: {
@@ -173,6 +174,9 @@ export const getUsersByBusinessAction = async (
   businessId: string,
 ): Promise<UsersResult> => {
   try {
+    const actor = await requireActiveUser();
+    const scope = await resolveWarehouseActor(prisma, actor.userId, businessId);
+    if (!scope.isAdmin) throw new Error("User access denied");
     const users = await prisma.user.findMany({
       where: {
         OR: [
@@ -207,6 +211,8 @@ export const updateUserLastLoginAction = async (
   userId: string,
 ): Promise<UserResult> => {
   try {
+    const actor = await requireActiveUser();
+    if (actor.userId !== userId) throw new Error("User access denied");
     const user = await prisma.user.update({
       where: { userId },
       data: { lastLogIn: new Date() },
@@ -229,6 +235,7 @@ export const toggleUserStatusAction = async (
   id: string,
 ): Promise<UserResult> => {
   try {
+    await requirePlatformAdmin();
     const currentUser = await prisma.user.findUnique({
       where: { id },
       select: { isActive: true },
@@ -264,6 +271,7 @@ export const updatePremiumStatusAction = async (
   premiumExpiresAt?: Date,
 ): Promise<UserResult> => {
   try {
+    await requirePlatformAdmin();
     const user = await prisma.user.update({
       where: { id },
       data: {

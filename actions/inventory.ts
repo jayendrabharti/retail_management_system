@@ -1,12 +1,13 @@
 "use server";
 
 import prisma from "@/prisma/client";
-import { Inventory, StockMovement, MovementType } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
-import { createSupabaseClient } from "@/supabase/server";
+import { Inventory, StockMovement, MovementType, Prisma } from "@prisma/client";
+import { Decimal } from "@prisma/client/runtime/client";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
+import { lockBusinessStock } from "@/lib/warehouse-access";
+import { transferWarehouseStockAction } from "@/actions/warehouses";
 
 // Types
 interface InventoryResult {
@@ -38,25 +39,16 @@ interface StockAdjustmentData {
   reference?: string;
 }
 
-interface StockTransferData {
-  productId: string;
-  quantity: number;
-  fromLocation?: string;
-  toLocation?: string;
-  notes?: string;
-}
-
 // Get all inventory for current business
 export const getInventoriesAction = async (): Promise<InventoriesResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const inventories = await prisma.inventory.findMany({
       where: {
+        warehouseId,
         businessId,
+        product: { businessId },
       },
       include: {
         product: {
@@ -80,21 +72,21 @@ export const getInventoryByProductAction = async (
   productId: string,
 ): Promise<InventoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const inventory = await prisma.inventory.findFirst({
       where: {
+        warehouseId,
         productId,
         businessId,
+        product: { businessId },
       },
       include: {
         product: {
           include: {
             category: true,
             stockMovements: {
+              where: { businessId, warehouseId },
               orderBy: { createdAt: "desc" },
               take: 20,
             },
@@ -118,15 +110,14 @@ export const getInventoryByProductAction = async (
 export const getLowStockInventoriesAction =
   async (): Promise<InventoriesResult> => {
     try {
-      const businessId = await getCurrentBusinessId();
-      if (!businessId) {
-        throw new Error("No business selected");
-      }
+      const { businessId, warehouseId } = await requireLegacyWarehouse();
 
       const inventories = await prisma.inventory.findMany({
         where: {
+          warehouseId,
           businessId,
           product: {
+            businessId,
             isActive: true,
             trackInventory: true,
             minStockLevel: { not: null },
@@ -160,16 +151,15 @@ export const getLowStockInventoriesAction =
 export const getOutOfStockInventoriesAction =
   async (): Promise<InventoriesResult> => {
     try {
-      const businessId = await getCurrentBusinessId();
-      if (!businessId) {
-        throw new Error("No business selected");
-      }
+      const { businessId, warehouseId } = await requireLegacyWarehouse();
 
       const inventories = await prisma.inventory.findMany({
         where: {
+          warehouseId,
           businessId,
           availableQty: { lte: 0 },
           product: {
+            businessId,
             isActive: true,
             trackInventory: true,
           },
@@ -195,65 +185,57 @@ export const adjustStockAction = async (
   data: StockAdjustmentData,
 ): Promise<StockMovementResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
+    const { businessId, warehouseId, userId } = await requireLegacyWarehouse(
+      data.type === MovementType.IN || data.type === MovementType.RETURN ? "canReceive" : "canPack",
+    );
+    if (data.type === MovementType.ADJUSTMENT) await requireLegacyWarehouse("canReceive");
+
+    if (!Number.isInteger(data.quantity) || data.quantity < 0 || !["IN", "OUT", "DAMAGE", "RETURN", "ADJUSTMENT"].includes(data.type)) {
+      throw new Error("Enter a valid stock adjustment");
     }
-
-    const supabase = await createSupabaseClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user?.id) throw new Error("User not authenticated");
-
-    const dbUser = await prisma.user.findUnique({
-      where: { userId: user.id },
-    });
-    if (!dbUser) throw new Error("User not found");
-
-    // Verify product exists and tracks inventory
-    const product = await prisma.product.findFirst({
-      where: {
-        id: data.productId,
-        businessId,
-        isActive: true,
-        trackInventory: true,
-      },
-      include: {
-        inventory: true,
-      },
-    });
-
-    if (!product) {
-      throw new Error("Product not found or does not track inventory");
-    }
-
-    const inventory = product.inventory[0];
-    if (!inventory) {
-      throw new Error("Inventory record not found");
-    }
-
-    // Calculate new quantities
-    let newQuantity = inventory.quantity;
-
-    if (data.type === MovementType.IN || data.type === MovementType.RETURN) {
-      newQuantity += data.quantity;
-    } else if (
-      data.type === MovementType.OUT ||
-      data.type === MovementType.DAMAGE
-    ) {
-      newQuantity -= data.quantity;
-    } else if (data.type === MovementType.ADJUSTMENT) {
-      // For adjustment, the quantity is the new total quantity
-      newQuantity = data.quantity;
-    }
-
-    // Check if negative stock is allowed
-    if (newQuantity < 0 && !product.allowNegative) {
-      throw new Error("Negative stock not allowed for this product");
-    }
-
     const result = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const product = await tx.product.findFirst({
+        where: {
+          id: data.productId,
+          businessId,
+          isActive: true,
+          trackInventory: true,
+        },
+        include: {
+          inventory: { where: { businessId, warehouseId } },
+        },
+      });
+
+      if (!product) {
+        throw new Error("Product not found or does not track inventory");
+      }
+
+      const inventory = product.inventory[0];
+      if (!inventory) {
+        throw new Error("Inventory record not found");
+      }
+
+      // Calculate new quantities
+      let newQuantity = inventory.quantity;
+
+      if (data.type === MovementType.IN || data.type === MovementType.RETURN) {
+        newQuantity += data.quantity;
+      } else if (
+        data.type === MovementType.OUT ||
+        data.type === MovementType.DAMAGE
+      ) {
+        newQuantity -= data.quantity;
+      } else if (data.type === MovementType.ADJUSTMENT) {
+        // For adjustment, the quantity is the new total quantity
+        newQuantity = data.quantity;
+      }
+
+      // Check if negative stock is allowed
+      if ((inventory.reservedQty > 0 && newQuantity < inventory.reservedQty) || (newQuantity < 0 && !product.allowNegative)) {
+        throw new Error("Adjustment would consume reserved stock or make stock negative");
+      }
+
       // Update inventory
       const updatedInventory = await tx.inventory.update({
         where: {
@@ -276,7 +258,7 @@ export const adjustStockAction = async (
           reference: data.reference,
           reason: data.reason,
           notes: data.notes,
-          createdBy: dbUser.id,
+          createdBy: userId,
         },
         include: {
           product: {
@@ -300,80 +282,9 @@ export const adjustStockAction = async (
   }
 };
 
-// Transfer stock (for multi-location businesses - future feature)
-export const transferStockAction = async (
-  data: StockTransferData,
-): Promise<StockMovementResult> => {
-  try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
-
-    const supabase = await createSupabaseClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user?.id) throw new Error("User not authenticated");
-
-    const dbUser = await prisma.user.findUnique({
-      where: { userId: user.id },
-    });
-    if (!dbUser) throw new Error("User not found");
-
-    // Verify product exists and has sufficient stock
-    const product = await prisma.product.findFirst({
-      where: {
-        id: data.productId,
-        businessId,
-        isActive: true,
-        trackInventory: true,
-      },
-      include: {
-        inventory: true,
-      },
-    });
-
-    if (!product) {
-      throw new Error("Product not found or does not track inventory");
-    }
-
-    const inventory = product.inventory[0];
-    if (!inventory) {
-      throw new Error("Inventory record not found");
-    }
-
-    if (inventory.availableQty < data.quantity) {
-      throw new Error("Insufficient stock for transfer");
-    }
-
-    const stockMovement = await prisma.stockMovement.create({
-      data: {
-        productId: data.productId,
-        businessId,
-        type: MovementType.TRANSFER,
-        quantity: data.quantity,
-        reason: `Transfer from ${data.fromLocation || "unknown"} to ${data.toLocation || "unknown"}`,
-        notes: data.notes,
-        createdBy: dbUser.id,
-      },
-      include: {
-        product: {
-          include: {
-            category: true,
-          },
-        },
-      },
-    });
-
-    revalidatePath("/inventory");
-
-    return { data: stockMovement, errorMessage: null };
-  } catch (error) {
-    console.error("Error transferring stock:", error);
-    return { data: null, errorMessage: getErrorMessage(error) };
-  }
-};
+export async function transferStockAction(data: Parameters<typeof transferWarehouseStockAction>[0]) {
+  return transferWarehouseStockAction(data);
+}
 
 // Get stock movements for a product
 export const getStockMovementsAction = async (
@@ -381,13 +292,12 @@ export const getStockMovementsAction = async (
   limit: number = 50,
 ): Promise<StockMovementsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
-    const whereClause: any = {
+    const whereClause: Prisma.StockMovementWhereInput = {
+      warehouseId,
       businessId,
+      product: { businessId },
     };
 
     if (productId) {
@@ -419,15 +329,14 @@ export const getStockMovementsAction = async (
 // Get inventory valuation
 export const getInventoryValuationAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const inventories = await prisma.inventory.findMany({
       where: {
+        warehouseId,
         businessId,
         product: {
+          businessId,
           isActive: true,
           trackInventory: true,
         },
@@ -491,42 +400,45 @@ export const reserveStockAction = async (
   quantity: number,
 ): Promise<InventoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canPack");
 
-    const inventory = await prisma.inventory.findFirst({
-      where: {
-        productId,
-        businessId,
-      },
-    });
+    if (!Number.isInteger(quantity) || quantity <= 0) throw new Error("Enter a positive whole quantity");
+    const updatedInventory = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const inventory = await tx.inventory.findFirst({
+        where: {
+          warehouseId,
+          productId,
+          businessId,
+          product: { businessId },
+        },
+      });
 
-    if (!inventory) {
-      throw new Error("Inventory not found");
-    }
+      if (!inventory) {
+        throw new Error("Inventory not found");
+      }
 
-    if (inventory.availableQty < quantity) {
-      throw new Error("Insufficient available stock");
-    }
+      if (inventory.availableQty < quantity) {
+        throw new Error("Insufficient available stock");
+      }
 
-    const updatedInventory = await prisma.inventory.update({
-      where: {
-        id: inventory.id,
-      },
-      data: {
-        reservedQty: inventory.reservedQty + quantity,
-        availableQty: inventory.availableQty - quantity,
-        lastUpdated: new Date(),
-      },
-      include: {
-        product: {
-          include: {
-            category: true,
+      return tx.inventory.update({
+        where: {
+          id: inventory.id,
+        },
+        data: {
+          reservedQty: inventory.reservedQty + quantity,
+          availableQty: inventory.availableQty - quantity,
+          lastUpdated: new Date(),
+        },
+        include: {
+          product: {
+            include: {
+              category: true,
+            },
           },
         },
-      },
+      });
     });
 
     revalidatePath("/inventory");
@@ -544,42 +456,45 @@ export const releaseReservedStockAction = async (
   quantity: number,
 ): Promise<InventoryResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse("canPack");
 
-    const inventory = await prisma.inventory.findFirst({
-      where: {
-        productId,
-        businessId,
-      },
-    });
+    if (!Number.isInteger(quantity) || quantity <= 0) throw new Error("Enter a positive whole quantity");
+    const updatedInventory = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const inventory = await tx.inventory.findFirst({
+        where: {
+          warehouseId,
+          productId,
+          businessId,
+          product: { businessId },
+        },
+      });
 
-    if (!inventory) {
-      throw new Error("Inventory not found");
-    }
+      if (!inventory) {
+        throw new Error("Inventory not found");
+      }
 
-    if (inventory.reservedQty < quantity) {
-      throw new Error("Cannot release more than reserved quantity");
-    }
+      if (inventory.reservedQty - inventory.orderReservedQty < quantity) {
+        throw new Error("Only unassigned reservations can be released here. Use Orders & backorders.");
+      }
 
-    const updatedInventory = await prisma.inventory.update({
-      where: {
-        id: inventory.id,
-      },
-      data: {
-        reservedQty: inventory.reservedQty - quantity,
-        availableQty: inventory.availableQty + quantity,
-        lastUpdated: new Date(),
-      },
-      include: {
-        product: {
-          include: {
-            category: true,
+      return tx.inventory.update({
+        where: {
+          id: inventory.id,
+        },
+        data: {
+          reservedQty: inventory.reservedQty - quantity,
+          availableQty: inventory.availableQty + quantity,
+          lastUpdated: new Date(),
+        },
+        include: {
+          product: {
+            include: {
+              category: true,
+            },
           },
         },
-      },
+      });
     });
 
     revalidatePath("/inventory");

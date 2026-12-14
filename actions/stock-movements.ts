@@ -1,8 +1,9 @@
 "use server";
 
 import prisma from "@/prisma/client";
-import { StockMovement, MovementType } from "@prisma/client";
-import { getCurrentBusinessId } from "./businesses";
+import { StockMovement, MovementType, Prisma } from "@prisma/client";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
+import { lockBusinessStock } from "@/lib/warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
 
@@ -14,7 +15,6 @@ interface CreateStockMovementData {
   reference?: string;
   reason?: string;
   notes?: string;
-  createdBy?: string;
 }
 
 interface StockMovementResult {
@@ -43,13 +43,12 @@ export const getStockMovementsAction = async (
   endDate?: Date,
 ): Promise<StockMovementsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
-    const whereClause: any = {
+    const whereClause: Prisma.StockMovementWhereInput = {
+      warehouseId,
       businessId,
+      product: { businessId },
     };
 
     if (productId) whereClause.productId = productId;
@@ -94,17 +93,20 @@ export const createStockMovementAction = async (
   movementData: CreateStockMovementData,
 ): Promise<StockMovementResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
+    const { businessId, warehouseId, userId } = await requireLegacyWarehouse(movementData.type === "IN" ? "canReceive" : "canPack");
+    if (!["IN", "OUT"].includes(movementData.type) || !Number.isInteger(movementData.quantity) || movementData.quantity <= 0) {
+      throw new Error("Enter a positive whole quantity for an IN or OUT movement");
     }
+    const { productId, type, quantity, reference, reason, notes } = movementData;
 
     const result = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
+      const product = await tx.product.findUnique({ where: { id: productId, businessId }, select: { id: true } });
+      if (!product) throw new Error("Product not found in this business");
       // Create stock movement
       const stockMovement = await tx.stockMovement.create({
         data: {
-          ...movementData,
-          businessId,
+          productId, type, quantity, reference, reason, notes, businessId, createdBy: userId,
         },
         include: {
           product: {
@@ -121,9 +123,9 @@ export const createStockMovementAction = async (
       // Update inventory
       const inventory = await tx.inventory.findUnique({
         where: {
-          productId_businessId: {
+          productId_warehouseId: {
             productId: movementData.productId,
-            businessId,
+            warehouseId,
           },
         },
       });
@@ -133,12 +135,13 @@ export const createStockMovementAction = async (
           movementData.type === "IN"
             ? inventory.quantity + movementData.quantity
             : inventory.quantity - movementData.quantity;
+        if (movementData.type === "OUT" && newQuantity < inventory.reservedQty) throw new Error("Insufficient available stock");
 
         await tx.inventory.update({
           where: {
-            productId_businessId: {
+            productId_warehouseId: {
               productId: movementData.productId,
-              businessId,
+              warehouseId,
             },
           },
           data: {
@@ -149,8 +152,8 @@ export const createStockMovementAction = async (
         });
       } else {
         // Create new inventory record if it doesn't exist
-        const initialQuantity =
-          movementData.type === "IN" ? movementData.quantity : 0;
+        if (movementData.type !== "IN") throw new Error("Insufficient available stock");
+        const initialQuantity = movementData.quantity;
         await tx.inventory.create({
           data: {
             productId: movementData.productId,
@@ -183,15 +186,14 @@ export const getStockMovementsByProductAction = async (
   productId: string,
 ): Promise<StockMovementsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const stockMovements = await prisma.stockMovement.findMany({
       where: {
+        warehouseId,
         productId,
         businessId,
+        product: { businessId },
       },
       include: {
         product: {
@@ -225,14 +227,13 @@ export const getStockSummaryAction = async (
   endDate?: Date,
 ): Promise<{ data: StockSummary | null; errorMessage: string | null }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
-    const whereClause: any = {
+    const whereClause: Prisma.StockMovementWhereInput = {
+      warehouseId,
       productId,
       businessId,
+      product: { businessId },
     };
 
     if (startDate || endDate) {
@@ -251,9 +252,9 @@ export const getStockSummaryAction = async (
 
     const summary = movements.reduce(
       (acc, movement) => {
-        if (movement.type === "IN") {
+        if (movement.type === "IN" || movement.type === "RETURN") {
           acc.totalIn += movement.quantity;
-        } else {
+        } else if (movement.type === "OUT" || movement.type === "DAMAGE") {
           acc.totalOut += movement.quantity;
         }
         return acc;
@@ -285,15 +286,20 @@ export const bulkStockAdjustmentAction = async (
   }>,
 ): Promise<{ data: StockMovement[] | null; errorMessage: string | null }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId, userId } = await requireLegacyWarehouse("canPack");
+    if (adjustments.some((row) => row.quantity > 0)) await requireLegacyWarehouse("canReceive");
 
     const result = await prisma.$transaction(async (tx) => {
+      await lockBusinessStock(tx, businessId);
       const stockMovements: StockMovement[] = [];
 
       for (const adjustment of adjustments) {
+        if (!Number.isInteger(adjustment.quantity) || adjustment.quantity === 0) throw new Error("Enter a nonzero whole quantity");
+        const product = await tx.product.findUnique({
+          where: { id: adjustment.productId, businessId },
+          select: { id: true },
+        });
+        if (!product) throw new Error("Product not found in this business");
         // Create stock movement
         const stockMovement = await tx.stockMovement.create({
           data: {
@@ -303,6 +309,7 @@ export const bulkStockAdjustmentAction = async (
             quantity: Math.abs(adjustment.quantity),
             reason: adjustment.reason,
             notes: adjustment.notes,
+            createdBy: userId,
           },
         });
 
@@ -311,20 +318,21 @@ export const bulkStockAdjustmentAction = async (
         // Update inventory
         const inventory = await tx.inventory.findUnique({
           where: {
-            productId_businessId: {
+            productId_warehouseId: {
               productId: adjustment.productId,
-              businessId,
+              warehouseId,
             },
           },
         });
 
         if (inventory) {
           const newQuantity = inventory.quantity + adjustment.quantity;
+          if (adjustment.quantity < 0 && newQuantity < inventory.reservedQty) throw new Error("Insufficient available stock");
           await tx.inventory.update({
             where: {
-              productId_businessId: {
+              productId_warehouseId: {
                 productId: adjustment.productId,
-                businessId,
+                warehouseId,
               },
             },
             data: {
@@ -344,7 +352,7 @@ export const bulkStockAdjustmentAction = async (
               availableQty: adjustment.quantity,
             },
           });
-        }
+        } else throw new Error("Insufficient available stock");
       }
 
       return stockMovements;

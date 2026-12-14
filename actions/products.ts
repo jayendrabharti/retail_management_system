@@ -2,11 +2,11 @@
 
 import prisma from "@/prisma/client";
 import { Product } from "@prisma/client";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
 
 // Types
 interface CreateProductData {
@@ -96,10 +96,7 @@ export const getProductsAction = async (
   filters?: ProductFilters,
 ): Promise<ProductsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const whereClause: any = {
       businessId,
@@ -143,12 +140,12 @@ export const getProductsAction = async (
       where: whereClause,
       include: {
         category: true,
-        inventory: true,
+        inventory: { where: { warehouseId, businessId } },
         _count: {
           select: {
-            purchaseItems: true,
-            saleItems: true,
-            stockMovements: true,
+            purchaseItems: { where: { purchase: { businessId, warehouseId: null } } },
+            saleItems: { where: { sale: { businessId, warehouseId: null } } },
+            stockMovements: { where: { warehouseId, businessId } },
           },
         },
       },
@@ -176,10 +173,7 @@ export const getProductsAction = async (
 // Get product by ID
 export const getProductAction = async (id: string): Promise<ProductResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const product = await prisma.product.findFirst({
       where: {
@@ -189,21 +183,22 @@ export const getProductAction = async (id: string): Promise<ProductResult> => {
       },
       include: {
         category: true,
-        inventory: true,
+        inventory: { where: { warehouseId, businessId } },
         productBatch: true,
         priceHistory: {
           orderBy: { effectiveFrom: "desc" },
           take: 10,
         },
         stockMovements: {
+          where: { warehouseId, businessId },
           orderBy: { createdAt: "desc" },
           take: 20,
         },
         _count: {
           select: {
-            purchaseItems: true,
-            saleItems: true,
-            stockMovements: true,
+            purchaseItems: { where: { purchase: { businessId, warehouseId: null } } },
+            saleItems: { where: { sale: { businessId, warehouseId: null } } },
+            stockMovements: { where: { warehouseId, businessId } },
           },
         },
       },
@@ -225,10 +220,8 @@ export const createProductAction = async (
   data: CreateProductData,
 ): Promise<ProductResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required to change the catalog");
 
     const supabase = await createSupabaseClient();
     const {
@@ -374,10 +367,8 @@ export const updateProductAction = async (
   data: UpdateProductData,
 ): Promise<ProductResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required to change the catalog");
 
     const supabase = await createSupabaseClient();
     const {
@@ -565,18 +556,16 @@ export const deleteProductAction = async (
   id: string,
 ): Promise<ProductResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required to change the catalog");
 
     // Check if product has any transactions
     const transactionCount = await prisma.saleItem.count({
-      where: { productId: id },
+      where: { productId: id, product: { businessId } },
     });
 
     const purchaseCount = await prisma.purchaseItem.count({
-      where: { productId: id },
+      where: { productId: id, product: { businessId } },
     });
 
     if (transactionCount > 0 || purchaseCount > 0) {
@@ -584,7 +573,7 @@ export const deleteProductAction = async (
     }
 
     const product = await prisma.product.update({
-      where: { id },
+      where: { id, businessId },
       data: {
         isActive: false,
         updatedAt: new Date(),
@@ -604,10 +593,7 @@ export const deleteProductAction = async (
 // Get low stock products
 export const getLowStockProductsAction = async (): Promise<ProductsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const products = await prisma.product.findMany({
       where: {
@@ -618,7 +604,7 @@ export const getLowStockProductsAction = async (): Promise<ProductsResult> => {
       },
       include: {
         category: true,
-        inventory: true,
+        inventory: { where: { warehouseId, businessId } },
       },
     });
 

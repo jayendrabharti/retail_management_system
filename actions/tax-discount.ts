@@ -1,4 +1,4 @@
-"use server";
+import "server-only";
 
 import prisma from "@/prisma/client";
 import { TaxRate, DiscountScheme, DiscountType } from "@prisma/client";

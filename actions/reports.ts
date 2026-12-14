@@ -2,7 +2,7 @@
 
 import prisma from "@/prisma/client";
 import { Report, ReportType } from "@prisma/client";
-import { getCurrentBusinessId } from "./businesses";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
 
@@ -98,10 +98,8 @@ export const getReportsAction = async (
   offset?: number,
 ): Promise<ReportsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required for saved reports");
 
     const whereClause: any = {
       businessId,
@@ -133,10 +131,8 @@ export const createReportAction = async (
   reportData: CreateReportData,
 ): Promise<ReportResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required for saved reports");
 
     const report = await prisma.report.create({
       data: {
@@ -163,10 +159,12 @@ export const updateReportAction = async (
   reportData: UpdateReportData,
 ): Promise<ReportResult> => {
   try {
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required for saved reports");
     const { id, ...updateData } = reportData;
 
     const report = await prisma.report.update({
-      where: { id },
+      where: { id, businessId },
       data: updateData,
     });
 
@@ -188,8 +186,10 @@ export const getReportByIdAction = async (
   id: string,
 ): Promise<ReportResult> => {
   try {
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required for saved reports");
     const report = await prisma.report.findUnique({
-      where: { id },
+      where: { id, businessId },
     });
 
     return {
@@ -207,8 +207,10 @@ export const getReportByIdAction = async (
 // Delete report
 export const deleteReportAction = async (id: string): Promise<ReportResult> => {
   try {
+    const { businessId, isAdmin } = await requireLegacyWarehouse();
+    if (!isAdmin) throw new Error("Business administration is required for saved reports");
     const report = await prisma.report.delete({
-      where: { id },
+      where: { id, businessId },
     });
 
     revalidatePath("/reports");
@@ -230,14 +232,11 @@ export const generateSalesReportAction = async (
   endDate: Date,
 ): Promise<{ data: SalesReportData | null; errorMessage: string | null }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const sales = await prisma.sale.findMany({
       where: {
-        businessId,
+        warehouseId: null, businessId,
         saleDate: {
           gte: startDate,
           lte: endDate,
@@ -336,14 +335,11 @@ export const generatePurchaseReportAction = async (
   errorMessage: string | null;
 }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const purchases = await prisma.purchase.findMany({
       where: {
-        businessId,
+        warehouseId: null, businessId,
         purchaseDate: {
           gte: startDate,
           lte: endDate,
@@ -441,13 +437,10 @@ export const generateInventoryReportAction = async (): Promise<{
   errorMessage: string | null;
 }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     const inventory = await prisma.inventory.findMany({
-      where: { businessId },
+      where: { warehouseId, businessId, product: { businessId } },
       include: {
         product: {
           select: {

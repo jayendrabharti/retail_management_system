@@ -19,6 +19,8 @@ import { SessionProvider } from "@/providers/SessionProvider";
 export const metadata: Metadata = {
   title: "SEED - Retail Management System",
   description: "Comprehensive retail management solution for modern businesses",
+  icons: { apple: "/pwa/seed-apple-180.png" },
+  appleWebApp: { capable: true, title: "SEED Warehouse" },
 };
 
 export default function RootLayout({

@@ -15,6 +15,8 @@ import Link from "next/link";
 
 export default function BreadCrumb() {
   const pathname = usePathname();
+  const externalViewer = pathname.startsWith("/external-tabs/");
+  const segments = externalViewer ? ["external-tabs"] : pathname.split("/").filter(Boolean);
   return (
     <Breadcrumb>
       <BreadcrumbList>
@@ -25,28 +27,19 @@ export default function BreadCrumb() {
             </Button>
           </Link>
         </BreadcrumbItem>
-        {pathname
-          .split("/")
-          .filter(Boolean)
-          .map((segment, idx, arr) => {
+        {segments.map((segment, idx, arr) => {
             const href = "/" + arr.slice(0, idx + 1).join("/");
             const isLast = idx === arr.length - 1;
+            const label = segment === "external-tabs" ? "External tabs"
+              : segment.replace(/_/g, " ").replace(/^./, (character) => character.toUpperCase());
             return (
               <Fragment key={href}>
                 <BreadcrumbSeparator />
                 <BreadcrumbItem>
                   {isLast ? (
-                    <BreadcrumbPage>
-                      {segment
-                        .replace(/_/g, " ")
-                        .replace(/^./, (c) => c.toUpperCase())}
-                    </BreadcrumbPage>
+                    <BreadcrumbPage>{label}</BreadcrumbPage>
                   ) : (
-                    <BreadcrumbLink href={href}>
-                      {segment
-                        .replace(/_/g, " ")
-                        .replace(/^./, (c) => c.toUpperCase())}
-                    </BreadcrumbLink>
+                    <BreadcrumbLink href={href}>{label}</BreadcrumbLink>
                   )}
                 </BreadcrumbItem>
               </Fragment>

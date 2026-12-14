@@ -7,11 +7,13 @@ import {
   Transaction,
   TransactionType,
 } from "@prisma/client";
-import { getCurrentBusinessId } from "./businesses";
+import { requireBusinessLedger } from "@/lib/current-warehouse-access";
+import { manualLedgerAmount, requireLedgerSources } from "@/lib/commercial-money";
+import { legacyTransactionScope, lockBusinessStock } from "@/lib/warehouse-access";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
 import { createSupabaseClient } from "@/supabase/server";
-import { Decimal } from "@prisma/client/runtime/library";
+import { Decimal } from "@prisma/client/runtime/client";
 
 // Types
 interface CreateAccountData {
@@ -74,10 +76,7 @@ interface TransactionsResult {
 // Get all accounts for current business
 export const getAccountsAction = async (): Promise<AccountsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -139,10 +138,7 @@ export const createAccountAction = async (
   accountData: CreateAccountData,
 ): Promise<AccountResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -285,10 +281,11 @@ export const updateAccountAction = async (
   accountData: UpdateAccountData,
 ): Promise<AccountResult> => {
   try {
+    const { businessId } = await requireBusinessLedger();
     const { id, ...updateData } = accountData;
 
     const account = await prisma.account.update({
-      where: { id },
+      where: { id, businessId },
       data: updateData,
       include: {
         parent: true,
@@ -314,8 +311,9 @@ export const getAccountByIdAction = async (
   id: string,
 ): Promise<AccountResult> => {
   try {
+    const { businessId } = await requireBusinessLedger();
     const account = await prisma.account.findUnique({
-      where: { id },
+      where: { id, businessId },
       include: {
         parent: true,
         children: true,
@@ -347,10 +345,7 @@ export const getAccountsByTypeAction = async (
   accountType: AccountType,
 ): Promise<AccountsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     const accounts = await prisma.account.findMany({
       where: {
@@ -382,17 +377,18 @@ export const deleteAccountAction = async (
   id: string,
 ): Promise<AccountResult> => {
   try {
+    const { businessId } = await requireBusinessLedger();
     // Check if account has transactions
     const transactionCount = await prisma.transaction.count({
       where: {
-        OR: [{ debitAccountId: id }, { creditAccountId: id }],
+        businessId, OR: [{ debitAccountId: id }, { creditAccountId: id }],
       },
     });
 
     if (transactionCount > 0) {
       // If has transactions, just deactivate
       const account = await prisma.account.update({
-        where: { id },
+        where: { id, businessId },
         data: { isActive: false },
       });
 
@@ -404,7 +400,7 @@ export const deleteAccountAction = async (
     } else {
       // If no transactions, actually delete
       const account = await prisma.account.delete({
-        where: { id },
+        where: { id, businessId },
       });
 
       revalidatePath("/accounts");
@@ -435,14 +431,9 @@ export const getTransactionsAction = async (
   endDate?: Date,
 ): Promise<TransactionsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
-    const whereClause: any = {
-      businessId,
-    };
+    const whereClause = legacyTransactionScope(businessId);
 
     if (accountId) {
       whereClause.OR = [
@@ -510,10 +501,7 @@ export const createTransactionAction = async (
   transactionData: CreateTransactionData,
 ): Promise<TransactionResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireBusinessLedger();
 
     // Authentication and authorization
     const supabase = await createSupabaseClient();
@@ -558,21 +546,7 @@ export const createTransactionAction = async (
       throw new Error("Description is too long (max 500 characters)");
     }
 
-    if (
-      !transactionData.amount ||
-      typeof transactionData.amount !== "number" ||
-      isNaN(transactionData.amount)
-    ) {
-      throw new Error("Transaction amount must be a valid number");
-    }
-
-    if (transactionData.amount <= 0) {
-      throw new Error("Transaction amount must be greater than 0");
-    }
-
-    if (transactionData.amount > 999999999) {
-      throw new Error("Transaction amount is too large");
-    }
+    const amount = manualLedgerAmount(transactionData.amount);
 
     if (
       !transactionData.type ||
@@ -597,7 +571,9 @@ export const createTransactionAction = async (
       throw new Error("Credit account is required");
     }
 
-    if (transactionData.debitAccountId === transactionData.creditAccountId) {
+    const debitAccountId = transactionData.debitAccountId.trim();
+    const creditAccountId = transactionData.creditAccountId.trim();
+    if (debitAccountId === creditAccountId) {
       throw new Error("Debit and credit accounts cannot be the same");
     }
 
@@ -613,94 +589,27 @@ export const createTransactionAction = async (
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      // Verify both accounts exist and belong to the business
-      const [debitAccount, creditAccount] = await Promise.all([
-        tx.account.findFirst({
-          where: {
-            id: transactionData.debitAccountId.trim(),
-            businessId,
-            isActive: true,
-          },
-        }),
-        tx.account.findFirst({
-          where: {
-            id: transactionData.creditAccountId.trim(),
-            businessId,
-            isActive: true,
-          },
-        }),
-      ]);
-
-      if (!debitAccount) {
+      await lockBusinessStock(tx, businessId);
+      const accounts = await tx.account.findMany({
+        where: { businessId, isActive: true, id: { in: [debitAccountId, creditAccountId] } },
+        select: { id: true },
+      });
+      if (!accounts.some(({ id }) => id === debitAccountId)) {
         throw new Error("Debit account not found or inactive");
       }
-
-      if (!creditAccount) {
+      if (!accounts.some(({ id }) => id === creditAccountId)) {
         throw new Error("Credit account not found or inactive");
       }
-
-      // Verify referenced entities if provided
-      if (transactionData.partyId) {
-        const party = await tx.party.findFirst({
-          where: {
-            id: transactionData.partyId,
-            businessId,
-            isActive: true,
-          },
-        });
-
-        if (!party) {
-          throw new Error("Referenced party not found");
-        }
-      }
-
-      if (transactionData.saleId) {
-        const sale = await tx.sale.findFirst({
-          where: {
-            id: transactionData.saleId,
-            businessId,
-          },
-        });
-
-        if (!sale) {
-          throw new Error("Referenced sale not found");
-        }
-      }
-
-      if (transactionData.purchaseId) {
-        const purchase = await tx.purchase.findFirst({
-          where: {
-            id: transactionData.purchaseId,
-            businessId,
-          },
-        });
-
-        if (!purchase) {
-          throw new Error("Referenced purchase not found");
-        }
-      }
-
-      if (transactionData.expenseId) {
-        const expense = await tx.expense.findFirst({
-          where: {
-            id: transactionData.expenseId,
-            businessId,
-          },
-        });
-
-        if (!expense) {
-          throw new Error("Referenced expense not found");
-        }
-      }
+      await requireLedgerSources(tx, businessId, transactionData);
 
       // Create transaction
       const transaction = await tx.transaction.create({
         data: {
           description: transactionData.description.trim(),
-          amount: new Decimal(transactionData.amount),
+          amount,
           type: transactionData.type,
-          debitAccountId: transactionData.debitAccountId.trim(),
-          creditAccountId: transactionData.creditAccountId.trim(),
+          debitAccountId,
+          creditAccountId,
           reference: transactionData.reference?.trim() || null,
           notes: transactionData.notes?.trim() || null,
           purchaseId: transactionData.purchaseId || null,
@@ -715,25 +624,8 @@ export const createTransactionAction = async (
         },
       });
 
-      // Update account balances atomically
-      await Promise.all([
-        tx.account.update({
-          where: { id: transactionData.debitAccountId.trim() },
-          data: {
-            balance: {
-              increment: transactionData.amount,
-            },
-          },
-        }),
-        tx.account.update({
-          where: { id: transactionData.creditAccountId.trim() },
-          data: {
-            balance: {
-              decrement: transactionData.amount,
-            },
-          },
-        }),
-      ]);
+      await tx.account.update({ where: { id: debitAccountId }, data: { balance: { increment: amount } } });
+      await tx.account.update({ where: { id: creditAccountId }, data: { balance: { decrement: amount } } });
 
       return transaction;
     });
@@ -757,8 +649,9 @@ export const getTransactionByIdAction = async (
   id: string,
 ): Promise<TransactionResult> => {
   try {
-    const transaction = await prisma.transaction.findUnique({
-      where: { id },
+    const { businessId } = await requireBusinessLedger();
+    const transaction = await prisma.transaction.findFirst({
+      where: { id, ...legacyTransactionScope(businessId) },
       include: {
         debitAccount: true,
         creditAccount: true,
@@ -789,8 +682,9 @@ export const getAccountBalanceAction = async (
   errorMessage: string | null;
 }> => {
   try {
+    const { businessId } = await requireBusinessLedger();
     const account = await prisma.account.findUnique({
-      where: { id: accountId },
+      where: { id: accountId, businessId },
       select: { balance: true },
     });
 
@@ -800,12 +694,12 @@ export const getAccountBalanceAction = async (
 
     // Calculate totals from transactions
     const debitTotal = await prisma.transaction.aggregate({
-      where: { debitAccountId: accountId },
+      where: { ...legacyTransactionScope(businessId), debitAccountId: accountId },
       _sum: { amount: true },
     });
 
     const creditTotal = await prisma.transaction.aggregate({
-      where: { creditAccountId: accountId },
+      where: { ...legacyTransactionScope(businessId), creditAccountId: accountId },
       _sum: { amount: true },
     });
 

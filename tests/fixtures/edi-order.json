@@ -1,0 +1,15 @@
+{
+  "format": "SEED-EDI-FIXTURE/1",
+  "kind": "ORDER",
+  "controlId": "CTRL-ORDER-0001",
+  "documentId": "PO-0001",
+  "sender": "3PL-TEST",
+  "receiver": "SEED-TEST",
+  "location": "DC-01",
+  "date": "2026-12-05",
+  "currency": "INR",
+  "totals": { "subtotal": "40.00", "discount": "2.50", "tax": "3.37", "shipping": "0.00", "total": "40.87" },
+  "lines": [
+    { "lineId": "10", "sku": "PARTNER-SKU", "quantity": 2, "unitPrice": "20.00", "subtotal": "40.00", "discount": "2.50", "tax": "3.37" }
+  ]
+}

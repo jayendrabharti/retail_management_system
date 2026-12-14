@@ -5,7 +5,8 @@ import { Notification, NotificationType, Priority } from "@prisma/client";
 import { createSupabaseClient } from "@/supabase/server";
 import { getErrorMessage } from "@/utils/utils";
 import { revalidatePath } from "next/cache";
-import { getCurrentBusinessId } from "./businesses";
+import { requireLegacyWarehouse } from "@/lib/current-warehouse-access";
+import { saveBusinessNotification } from "@/lib/notification-store";
 
 // Types
 interface CreateNotificationData {
@@ -36,6 +37,11 @@ interface NotificationStatsResult {
   errorMessage: string | null;
 }
 
+async function visibleNotifications() {
+  const { businessId, isAdmin } = await requireLegacyWarehouse();
+  return { businessId, ...(isAdmin ? {} : { administratorOnly: false }) };
+}
+
 // Get notifications for current business
 export const getNotificationsAction = async (
   limit: number = 50,
@@ -43,22 +49,7 @@ export const getNotificationsAction = async (
   unreadOnly: boolean = false,
 ): Promise<NotificationsResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
-
-    const whereClause: any = {
-      businessId,
-    };
-
-    if (type) {
-      whereClause.type = type;
-    }
-
-    if (unreadOnly) {
-      whereClause.isRead = false;
-    }
+    const whereClause = { ...await visibleNotifications(), type, isRead: unreadOnly ? false : undefined };
 
     const notifications = await prisma.notification.findMany({
       where: whereClause,
@@ -77,14 +68,7 @@ export const getNotificationsAction = async (
 export const getNotificationStatsAction =
   async (): Promise<NotificationStatsResult> => {
     try {
-      const businessId = await getCurrentBusinessId();
-      if (!businessId) {
-        throw new Error("No business selected");
-      }
-
-      const whereClause = {
-        businessId,
-      };
+      const whereClause = await visibleNotifications();
 
       // Get total count
       const total = await prisma.notification.count({
@@ -161,20 +145,15 @@ export const createNotificationAction = async (
   data: CreateNotificationData,
 ): Promise<NotificationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
-    const notification = await prisma.notification.create({
-      data: {
+    const notification = await saveBusinessNotification(prisma, {
         title: data.title,
         message: data.message,
         type: data.type,
         priority: data.priority,
         data: data.data,
         businessId,
-      },
     });
 
     revalidatePath("/notifications");
@@ -192,16 +171,13 @@ export const markNotificationAsReadAction = async (
   notificationId: string,
 ): Promise<NotificationResult> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const scope = await visibleNotifications();
 
     // Verify notification belongs to business
     const existingNotification = await prisma.notification.findFirst({
       where: {
         id: notificationId,
-        businessId,
+        ...scope,
       },
     });
 
@@ -212,6 +188,7 @@ export const markNotificationAsReadAction = async (
     const notification = await prisma.notification.update({
       where: {
         id: notificationId,
+        ...scope,
       },
       data: {
         isRead: true,
@@ -234,14 +211,11 @@ export const markAllNotificationsAsReadAction = async (): Promise<{
   errorMessage: string | null;
 }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const scope = await visibleNotifications();
 
     const result = await prisma.notification.updateMany({
       where: {
-        businessId,
+        ...scope,
         isRead: false,
       },
       data: {
@@ -264,16 +238,13 @@ export const deleteNotificationAction = async (
   notificationId: string,
 ): Promise<{ success: boolean; errorMessage: string | null }> => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const scope = await visibleNotifications();
 
     // Verify notification belongs to business
     const existingNotification = await prisma.notification.findFirst({
       where: {
         id: notificationId,
-        businessId,
+        ...scope,
       },
     });
 
@@ -284,6 +255,7 @@ export const deleteNotificationAction = async (
     await prisma.notification.delete({
       where: {
         id: notificationId,
+        ...scope,
       },
     });
 
@@ -299,15 +271,12 @@ export const deleteNotificationAction = async (
 // Create inventory notifications (low stock, out of stock)
 export const createInventoryNotificationsAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId, warehouseId } = await requireLegacyWarehouse();
 
     // Get products with low or zero stock
     const allInventory = await prisma.inventory.findMany({
       where: {
-        businessId,
+        warehouseId, businessId,
         product: {
           trackInventory: true,
         },
@@ -373,10 +342,7 @@ export const createInventoryNotificationsAction = async () => {
 // Create payment reminder notifications
 export const createPaymentReminderNotificationsAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const now = new Date();
     const reminderDate = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); // 7 days from now
@@ -384,7 +350,7 @@ export const createPaymentReminderNotificationsAction = async () => {
     // Get unpaid sales with due dates approaching
     const upcomingSales = await prisma.sale.findMany({
       where: {
-        businessId,
+        warehouseId: null, businessId,
         status: "PENDING",
         dueDate: {
           lte: reminderDate,
@@ -399,7 +365,7 @@ export const createPaymentReminderNotificationsAction = async () => {
     // Get overdue sales
     const overdueSales = await prisma.sale.findMany({
       where: {
-        businessId,
+        warehouseId: null, businessId,
         status: "PENDING",
         dueDate: {
           lt: now,
@@ -485,10 +451,7 @@ export const createPaymentReminderNotificationsAction = async () => {
 // Create expense reminder notifications
 export const createExpenseReminderNotificationsAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     // Get recurring expenses that need reminders
     const recurringExpenses = await prisma.expense.findMany({
@@ -545,10 +508,7 @@ export const createExpenseReminderNotificationsAction = async () => {
 // Create sale milestone notifications
 export const createSaleMilestoneNotificationsAction = async () => {
   try {
-    const businessId = await getCurrentBusinessId();
-    if (!businessId) {
-      throw new Error("No business selected");
-    }
+    const { businessId } = await requireLegacyWarehouse();
 
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -556,7 +516,7 @@ export const createSaleMilestoneNotificationsAction = async () => {
     // Get total sales for current month
     const monthlySales = await prisma.sale.aggregate({
       where: {
-        businessId,
+        warehouseId: null, businessId,
         saleDate: {
           gte: startOfMonth,
         },
